@@ -1,0 +1,1902 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>雾港画室 · Uncensored Qwen-Image-2.1 Colab Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Noto+Serif+SC:wght@500;700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #131210;
+      --bg-surface: #1b1916;
+      --bg-elevated: #23201c;
+      --bg-input: #161412;
+      --border-subtle: #2d2924;
+      --border-strong: #433c34;
+      --ink-primary: #efe7da;
+      --ink-secondary: #bdb2a2;
+      --ink-muted: #988d7d;
+      --accent: #df9559;
+      --accent-hover: #eaa56d;
+      --accent-ink: #17130f;
+      --accent-soft: rgba(223, 149, 89, 0.14);
+      --ok: #7ec495;
+      --danger: #e27a6b;
+      --font-sans: "Source Sans 3", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-serif: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius-card: 14px;
+      --radius-ctrl: 9px;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    ::selection {
+      background: rgba(223, 149, 89, 0.32);
+      color: var(--ink-primary);
+    }
+
+    html {
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      caret-color: var(--accent);
+      scrollbar-color: var(--border-strong) var(--bg-canvas);
+    }
+
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: var(--bg-canvas); }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid var(--bg-canvas); }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* Top Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 24px;
+      background: rgba(19, 18, 16, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: 1.2rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .gpu-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.8rem;
+      color: var(--ink-secondary);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .status-dot.busy {
+      background: var(--accent);
+      animation: pulse 1.4s infinite ease-in-out;
+    }
+    .status-dot.err { background: var(--danger); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.86); }
+    }
+
+    .mode-nav {
+      display: inline-flex;
+      padding: 3px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      gap: 4px;
+    }
+
+    .mode-tab {
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 180ms var(--ease-out), color 180ms var(--ease-out);
+    }
+    .mode-tab:hover { color: var(--ink-primary); }
+    .mode-tab[aria-selected="true"] {
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+    }
+
+    .export-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Buttons & Inputs */
+    button, .btn-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      border-radius: var(--radius-ctrl);
+      padding: 8px 14px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 120ms var(--ease-out);
+    }
+    button:disabled {
+      opacity: 0.46;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 1px solid transparent;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      border: 1px solid var(--border-strong);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--bg-elevated);
+      border-color: var(--ink-muted);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--ink-secondary);
+      border: 1px solid var(--border-subtle);
+      padding: 6px 11px;
+      font-size: 0.8rem;
+    }
+    .btn-ghost:hover:not(:disabled) {
+      color: var(--ink-primary);
+      background: var(--bg-surface);
+    }
+
+    .btn-danger {
+      background: rgba(217, 108, 108, 0.14);
+      color: var(--danger);
+      border: 1px solid rgba(217, 108, 108, 0.42);
+      padding: 6px 12px;
+      font-size: 0.8rem;
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(217, 108, 108, 0.24);
+      border-color: var(--danger);
+    }
+
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      background: var(--bg-input);
+      color: var(--ink-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-ctrl);
+      padding: 9px 12px;
+      font-family: inherit;
+      font-size: 0.88rem;
+      line-height: 1.5;
+      transition: border-color 150ms var(--ease-out);
+    }
+    input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 32px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23bdb2a2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      text-overflow: ellipsis;
+    }
+
+    label.field-label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      margin-bottom: 6px;
+    }
+
+    svg.ico {
+      width: 16px;
+      height: 16px;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    /* Layout Shell */
+    .workspace {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 360px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    .workspace.hidden, .direct-shell.hidden { display: none; }
+
+    .direct-shell {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 420px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) {
+      .workspace, .direct-shell {
+        grid-template-columns: 1fr;
+        padding: 16px;
+      }
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 18px;
+    }
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 1.02rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .global-status-wrap {
+      max-width: 1480px;
+      margin: 18px auto 0;
+      padding: 0 24px;
+    }
+    @media (max-width: 1024px) {
+      .global-status-wrap { padding: 0 16px; }
+    }
+
+    .i2i-slot {
+      padding: 12px 10px;
+      min-height: 84px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Upload Dropzone */
+    .dropzone {
+      position: relative;
+      border: 1px dashed var(--border-strong);
+      border-radius: 12px;
+      padding: 20px 16px;
+      text-align: center;
+      background: var(--bg-input);
+      cursor: pointer;
+      transition: border-color 180ms var(--ease-out), background 180ms var(--ease-out);
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .dropzone input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+    .dropzone-title {
+      font-weight: 600;
+      font-size: 0.92rem;
+      margin: 8px 0 4px;
+    }
+    .dropzone-hint {
+      font-size: 0.8rem;
+      color: var(--ink-secondary);
+      margin: 0;
+    }
+
+    /* Chapter Spine List */
+    .spine-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 14px 0 10px;
+    }
+
+    .chapter-list {
+      max-height: 340px;
+      overflow-y: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: var(--bg-input);
+    }
+
+    .chapter-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: background 130ms var(--ease-out);
+    }
+    .chapter-row:last-child { border-bottom: 0; }
+    .chapter-row:hover { background: var(--bg-elevated); }
+    .chapter-row.active { background: var(--accent-soft); }
+
+    .chapter-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .chapter-name {
+      flex: 1;
+      font-size: 0.86rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chapter-len {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .style-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .chip {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--ink-secondary);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .chip:hover {
+      color: var(--ink-primary);
+      border-color: var(--accent);
+    }
+
+    .cta-stack {
+      display: grid;
+      gap: 9px;
+      margin-top: 16px;
+    }
+
+    /* Right Main Stage */
+    .stage-col {
+      display: grid;
+      gap: 20px;
+    }
+
+    /* Status & Log Banner */
+    .job-banner {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 14px 18px;
+    }
+    .job-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .job-msg {
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .job-progress-wrap {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .job-progress-wrap.hidden { display: none; }
+    .job-progress-track {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+    }
+    .job-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.4s ease;
+    }
+    .job-progress-meta {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+    .log-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--ink-secondary);
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    /* Prose Preview Drawer */
+    .reader-prose {
+      max-width: 68ch;
+      max-height: 240px;
+      overflow-y: auto;
+      font-family: var(--font-serif);
+      font-size: 0.98rem;
+      line-height: 1.85;
+      color: var(--ink-primary);
+      padding-right: 8px;
+    }
+    .reader-prose p {
+      margin: 0 0 0.85em;
+      text-indent: 2em;
+    }
+
+    /* Character Cast Strip */
+    .cast-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .cast-item {
+      display: grid;
+      grid-template-columns: 112px minmax(0, 1fr);
+      gap: 14px;
+      padding: 14px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+    }
+    .anchor-thumb {
+      width: 112px;
+      height: 112px;
+      border-radius: 9px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      object-fit: cover;
+      cursor: zoom-in;
+      display: block;
+    }
+    .anchor-placeholder {
+      width: 112px;
+      height: 112px;
+      border-radius: 9px;
+      background: var(--bg-elevated);
+      border: 1px dashed var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      text-align: center;
+      padding: 8px;
+    }
+
+    /* Scene Storyboard Rows */
+    .scene-list {
+      display: grid;
+      gap: 16px;
+    }
+    .scene-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 340px;
+      gap: 18px;
+      padding: 18px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+    }
+    @media (max-width: 860px) {
+      .scene-row { grid-template-columns: 1fr; }
+    }
+    .scene-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      background: var(--bg-elevated);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border-subtle);
+    }
+    .badge.anchor-ref {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(223, 149, 89, 0.35);
+      font-family: var(--font-mono);
+    }
+    .badge.locked-ref {
+      background: rgba(74, 179, 128, 0.14);
+      color: #63d49b;
+      border-color: rgba(74, 179, 128, 0.35);
+    }
+    .preset-char-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      display: grid;
+      gap: 10px;
+    }
+    .preset-char-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    @media (max-width: 720px) {
+      .preset-char-grid { grid-template-columns: 1fr; }
+    }
+    .ref-picker-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .ref-toggle-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      cursor: pointer;
+      background: var(--bg-elevated);
+      color: var(--ink-muted);
+      border: 1px solid var(--border-subtle);
+      transition: all 0.15s ease;
+    }
+    .ref-toggle-chip.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(223, 149, 89, 0.55);
+      font-weight: 600;
+    }
+    .anchor-strip {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .anchor-mini {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+    }
+    .anchor-mini img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      cursor: zoom-in;
+      display: block;
+    }
+    .anchor-mini-del {
+      position: absolute;
+      top: 1px;
+      right: 1px;
+      width: 16px;
+      height: 16px;
+      padding: 0;
+      border: none;
+      border-radius: 999px;
+      background: rgba(15, 14, 12, 0.8);
+      color: #fff;
+      font-size: 11px;
+      line-height: 16px;
+      cursor: pointer;
+    }
+    .i2i-ref-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .i2i-ref-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 6px;
+      display: grid;
+      gap: 5px;
+    }
+    .i2i-ref-card img {
+      width: 100%;
+      height: 82px;
+      object-fit: cover;
+      border-radius: 6px;
+      cursor: zoom-in;
+      display: block;
+    }
+    .i2i-ref-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 4px;
+    }
+    .scene-quote {
+      font-family: var(--font-serif);
+      font-size: 0.92rem;
+      color: var(--ink-secondary);
+      margin: 0 0 12px;
+      padding-left: 10px;
+      border-left: 1px solid var(--border-strong);
+    }
+    .scene-frame {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .scene-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      cursor: zoom-in;
+      display: block;
+    }
+
+    .empty-hint {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--ink-secondary);
+      font-size: 0.9rem;
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(12, 11, 10, 0.92);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.hidden { display: none; }
+    .lightbox img {
+      max-width: 94vw;
+      max-height: 92vh;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <h1 class="brand-title">雾港画室</h1>
+      <div class="gpu-badge" id="gpuBadge">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="gpuLabel" class="num">正在连接 Colab GPU...</span>
+      </div>
+    </div>
+
+    <nav class="mode-nav" role="tablist" aria-label="工作模式">
+      <button type="button" class="mode-tab" role="tab" id="tabNovel" aria-selected="true" onclick="switchMode('novel')">
+        小说选章生图
+      </button>
+      <button type="button" class="mode-tab" role="tab" id="tabT2I" aria-selected="false" onclick="switchMode('t2i')">
+        文生图
+      </button>
+      <button type="button" class="mode-tab" role="tab" id="tabI2I" aria-selected="false" onclick="switchMode('i2i')">
+        图生图
+      </button>
+    </nav>
+
+    <div class="export-actions">
+      <a class="btn-link btn-secondary" id="btnPreviewHtml" href="/files/illustrated_novel.html" target="_blank" rel="noopener">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        预览插画书
+      </a>
+      <a class="btn-link btn-primary" id="btnDownloadZip" href="/api/download_zip">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        下载 ZIP
+      </a>
+    </div>
+  </header>
+
+  <div class="global-status-wrap">
+    <div class="job-banner">
+      <div class="job-head">
+        <span class="job-msg num" id="jobStatusText">就绪：可上传 EPUB / PDF / TXT 自主选章生图，或切换到上方「文生图」「图生图」工作台。</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+          <button type="button" class="btn-danger hidden" id="btnCancelJob" onclick="cancelActiveJob()">终止当前任务</button>
+          <button type="button" class="btn-ghost" onclick="toggleLogs()">查看云端实时日志</button>
+        </div>
+      </div>
+      <div class="job-progress-wrap hidden" id="jobProgressWrap">
+        <div class="job-progress-track"><div class="job-progress-fill" id="jobProgressFill"></div></div>
+        <span class="job-progress-meta num" id="jobProgressMeta">0%</span>
+      </div>
+      <div class="log-box" id="logBox" style="display:none">等待任务启动...</div>
+    </div>
+  </div>
+
+  <!-- Mode 1: Book / Novel Workbench -->
+  <main class="workspace" id="novelWorkspace">
+    <aside class="panel">
+      <h2>上传书籍与选择章节</h2>
+      <div class="dropzone" id="bookDropzone">
+        <input type="file" id="bookFileInput" accept=".epub,.pdf,.txt,.md" />
+        <svg class="ico" style="width:24px;height:24px;color:var(--accent);margin:0 auto" viewBox="0 0 24 24">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>
+        </svg>
+        <p class="dropzone-title" id="bookTitleLabel">点击或拖拽上传 EPUB / PDF / TXT</p>
+        <p class="dropzone-hint" id="bookMetaLabel">自动识别目录章节与中文 GB18030 / UTF-8 编码</p>
+      </div>
+
+      <div id="chapterSection" style="display:none">
+        <div class="spine-toolbar">
+          <span style="font-size:0.8rem;color:var(--ink-secondary)" class="num" id="selectedCountLabel">已选 0 章</span>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn-ghost" onclick="selectChapters('first3')">前3章</button>
+            <button type="button" class="btn-ghost" onclick="selectChapters('all')">全选</button>
+            <button type="button" class="btn-ghost" onclick="selectChapters('none')">清空</button>
+          </div>
+        </div>
+
+        <input type="text" id="chapterSearch" placeholder="按章节标题筛选..." oninput="renderChapterList()" style="margin-bottom:8px" />
+        <div class="chapter-list" id="chapterList"></div>
+      </div>
+
+      <div class="form-grid">
+        <div>
+          <label class="field-label" for="pacingMode">每章页数分配</label>
+          <select id="pacingMode" onchange="toggleManualPagesRow()">
+            <option value="auto" selected>LLM 自动分配</option>
+            <option value="auto_dense">LLM 条漫高密</option>
+            <option value="auto_lite">LLM 精选插画</option>
+            <option value="manual">手动指定页数</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="aspectPreset">插图画幅尺寸</label>
+          <select id="aspectPreset">
+            <option value="896x1152" selected>896 × 1152 竖幅</option>
+            <option value="1024x1024">1024 × 1024 方幅</option>
+            <option value="1152x896">1152 × 896 横幅</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="manualPagesRow" style="display:none;margin-top:10px">
+        <label class="field-label" for="scenesPerChapter">手动指定每章生成页数（无 4 页上限）</label>
+        <input type="number" id="scenesPerChapter" min="1" max="80" value="10" class="num" />
+      </div>
+
+      <div style="margin-top:12px">
+        <label class="field-label" for="llmTier">无审查导演模型档位</label>
+        <select id="llmTier">
+          <option value="auto" selected>智能匹配（T4 极速 9B · L4/A100 旗舰 27B）</option>
+          <option value="fast9b">极速无审查 9B（T4 提速 4 倍）</option>
+          <option value="pro27b">旗舰无审查 27B（L4 / A100 推荐）</option>
+        </select>
+      </div>
+
+      <div style="margin-top:12px">
+        <label class="field-label" for="styleInput">全局画风指令（留空由导演模型按原著自动定调）</label>
+        <input type="text" id="styleInput" placeholder="例如：cinematic film still, moody lighting, natural skin texture" />
+        <div class="style-chips">
+          <button type="button" class="chip" onclick="setStyle('cinematic 35mm film still, atmospheric lighting, natural skin texture, shallow depth of field')">电影写实胶片</button>
+          <button type="button" class="chip" onclick="setStyle('detailed anime light novel illustration, soft rim lighting, expressive eyes, painterly background')">轻小说厚涂</button>
+          <button type="button" class="chip" onclick="setStyle('dark gothic oil painting, chiaroscuro candlelight, rich fabric textures')">暗黑古典油画</button>
+        </div>
+      </div>
+
+      <div class="cta-stack">
+        <button type="button" class="btn-primary" id="btnRunAll" onclick="startNovelJob('run_all')" disabled>
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          一键拆镜并锁脸生成所选章节
+        </button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button type="button" class="btn-secondary" id="btnExtractOnly" onclick="startNovelJob('extract')" disabled>
+            1. 仅拆解分镜
+          </button>
+          <button type="button" class="btn-secondary" id="btnRenderOnly" onclick="startRenderPlan()" disabled>
+            2. 按分镜出图
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="stage-col">
+      <!-- Chapter Prose Reader Preview -->
+      <div class="panel" id="readerPanel" style="display:none">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <h2 id="readerTitle" style="margin:0">章节原文预览</h2>
+          <span class="num" style="font-size:0.8rem;color:var(--ink-muted)" id="readerWordCount"></span>
+        </div>
+        <div class="reader-prose" id="readerBody"></div>
+      </div>
+
+      <!-- Character Cast & Anchors -->
+      <div class="panel" id="castPanel">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <h2 style="margin:0">角色定妆设定（多参考图锁脸锚点）</h2>
+          <button type="button" class="btn-ghost" onclick="savePlanEdits()">保存文本修改</button>
+        </div>
+
+        <div class="preset-char-box" id="presetCharBox">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:0.86rem">预设角色参考图（支持单角色多角度 1–6 张 · 拆镜前或生成前均可设定）</strong>
+            <span style="font-size:0.75rem;color:var(--ink-muted)">拆镜自动按姓名/别名关联 · 生图直接锁脸不重画</span>
+          </div>
+          <div class="preset-char-grid">
+            <input type="text" id="presetCharName" placeholder="角色名称（必填，如：林娘子）" />
+            <input type="text" id="presetCharAliases" placeholder="别名/称呼（选填，逗号分隔，如：张若贞, 林夫人）" />
+          </div>
+          <input type="text" id="presetCharAppearance" placeholder="外貌/气质补充（选填英文或留空由导演模型自动从原文补全）" />
+          <div id="presetCharPreviewStrip" class="anchor-strip" style="display:none;margin-top:0"></div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <input type="file" id="presetCharFile" accept="image/*" multiple style="flex:1;min-width:180px" onchange="previewPresetCharFile(this)" />
+            <button type="button" class="btn-secondary" id="btnAddPresetChar" onclick="addPresetCharacter()">
+              添加并锁定参考图
+            </button>
+          </div>
+        </div>
+
+        <div id="castContainer" class="empty-hint">
+          可直接用上方表单提前上传某个角色的参考图，或先点击左侧「1. 仅拆解分镜」让导演模型自动提取全书人物后再逐个传图替换。
+        </div>
+      </div>
+
+      <!-- Scene Storyboard & Live Illustrations -->
+      <div class="panel">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <h2 style="margin:0">章节分镜与成品预览</h2>
+          <a class="btn-link btn-ghost" href="/files/illustrated_novel.html?download=1">下载单文件 HTML</a>
+        </div>
+        <div id="scenesContainer" class="empty-hint">
+          生成的每张高清插图会实时流式显示在这里，支持点击放大查看原图、修改英文分镜词后单张重绘或单独保存 PNG。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mode 2: Dedicated Text-to-Image (文生图) -->
+  <section class="direct-shell hidden" id="t2iWorkspace">
+    <aside class="panel">
+      <h2>文生图 · 无限制提示词创作</h2>
+      <div>
+        <label class="field-label" for="t2iPrompt">正向提示词（支持中英双语细节描述及画面内文字渲染）</label>
+        <textarea id="t2iPrompt" rows="5" placeholder="例如：夜晚重庆潮湿的青石阶梯小巷，暖红色霓虹灯招牌写着“雾港旧梦”，35mm 胶片电影质感，细腻皮肤纹理..."></textarea>
+      </div>
+
+      <div style="margin-top:10px">
+        <label class="field-label" for="t2iNeg">反向提示词（可选，28步精绘模式下生效）</label>
+        <input type="text" id="t2iNeg" placeholder="例如：blurry, low quality, deformed hands" />
+      </div>
+
+      <div class="form-grid">
+        <div>
+          <label class="field-label" for="t2iSize">画幅分辨率</label>
+          <select id="t2iSize">
+            <option value="1024x1024" selected>1024 × 1024 方幅</option>
+            <option value="896x1152">896 × 1152 竖幅人像</option>
+            <option value="1152x896">1152 × 896 电影横幅</option>
+            <option value="768x1344">768 × 1344 手机全屏</option>
+            <option value="1344x768">1344 × 768 宽银幕</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="t2iQuality">采样档位</label>
+          <select id="t2iQuality">
+            <option value="turbo8" selected>8 步 Turbo 极速</option>
+            <option value="hq28">28 步精绘 (CFG 5)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div>
+          <label class="field-label" for="t2iCount">连抽张数</label>
+          <select id="t2iCount">
+            <option value="1" selected>1 张</option>
+            <option value="2">2 张</option>
+            <option value="4">4 张</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="t2iSeed">随机种子 (-1 随机)</label>
+          <input type="number" id="t2iSeed" value="-1" class="num" />
+        </div>
+      </div>
+
+      <div class="cta-stack">
+        <button type="button" class="btn-primary" id="btnT2IRender" onclick="runT2I()">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          立即执行文生图
+        </button>
+      </div>
+    </aside>
+
+    <div class="panel">
+      <h2>文生图画廊（可一键送入图生图继续编辑）</h2>
+      <div id="t2iGallery" class="empty-hint">尚无文生图记录。填写左侧画面描述点击生成，成品将在此实时展示并支持一键转入图生图。</div>
+    </div>
+  </section>
+
+  <!-- Mode 3: Dedicated Image-to-Image (图生图 / 多参考图编辑) -->
+  <section class="direct-shell hidden" id="i2iWorkspace">
+    <aside class="panel">
+      <h2>图生图 · 多参考图语义融合与重绘控制</h2>
+
+      <div style="margin-bottom:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <label class="field-label" for="i2iRefFiles" style="margin:0">多参考图输入（支持 1–8 张，按顺序对应 &lt;image1&gt;…&lt;image8&gt;）</label>
+          <button type="button" class="btn-ghost" style="padding:2px 8px;font-size:0.74rem" onclick="clearI2IRefs()">清空全部</button>
+        </div>
+        <div class="dropzone i2i-slot" id="i2iDropzone">
+          <input type="file" id="i2iRefFiles" accept="image/*" multiple onchange="addLocalI2IRefs(this)" />
+          <div style="font-size:0.8rem;color:var(--ink-secondary)">点击或拖入多张参考图（可多次追加，如人物 + 服装 + 场景 + 构图）</div>
+          <div style="font-size:0.72rem;color:var(--ink-muted);margin-top:4px">点击下方 &lt;imageN&gt; 标签可直接插入提示词</div>
+        </div>
+        <div id="i2iRefList" class="i2i-ref-grid"></div>
+      </div>
+
+      <div>
+        <label class="field-label" for="i2iMode">图生图工作流模式</label>
+        <select id="i2iMode" onchange="toggleDenoiseRow()">
+          <option value="omni" selected>语义编辑 / 多图锁脸融合（用 &lt;image1&gt; &lt;image2&gt;… 指代）</option>
+          <option value="denoise">经典重绘幅度图生图（以 &lt;image1&gt; 为底图按幅度重绘）</option>
+        </select>
+      </div>
+
+      <div id="denoiseRow" style="display:none;margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <label class="field-label" for="i2iDenoise" style="margin:0">重绘幅度 (Denoise Strength)</label>
+          <span class="num" id="denoiseValLabel" style="font-size:0.82rem;color:var(--accent)">0.65</span>
+        </div>
+        <input type="range" id="i2iDenoise" min="0.10" max="1.00" step="0.05" value="0.65" style="width:100%;accent-color:var(--accent);margin-top:6px" oninput="document.getElementById('denoiseValLabel').textContent = Number(this.value).toFixed(2)" />
+      </div>
+
+      <div style="margin-top:12px">
+        <label class="field-label" for="i2iPrompt">编辑 / 重绘指令</label>
+        <textarea id="i2iPrompt" rows="4" placeholder="例如：Keep the exact face and hair of the person in <image1>, change the outfit to a crimson silk evening gown on a snowy balcony at dusk..."></textarea>
+      </div>
+
+      <div class="form-grid">
+        <div>
+          <label class="field-label" for="i2iSize">输出尺寸</label>
+          <select id="i2iSize">
+            <option value="1024x1024" selected>1024 × 1024</option>
+            <option value="896x1152">896 × 1152 竖幅</option>
+            <option value="1152x896">1152 × 896 横幅</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="i2iQuality">采样档位</label>
+          <select id="i2iQuality">
+            <option value="turbo8" selected>8 步 Turbo 强锁脸</option>
+            <option value="hq28">28 步原生精绘</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-top:10px">
+        <label class="field-label" for="i2iSeed">随机种子 (-1 随机)</label>
+        <input type="number" id="i2iSeed" value="-1" class="num" />
+      </div>
+
+      <div class="cta-stack">
+        <button type="button" class="btn-primary" id="btnI2IRender" onclick="runI2I()">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          立即执行图生图
+        </button>
+      </div>
+    </aside>
+
+    <div class="panel">
+      <h2>图生图对比与结果画廊</h2>
+      <div id="i2iGallery" class="empty-hint">尚无图生图记录。可从左侧上传原图，或在「小说插图」「文生图」任意结果上点击「送入图生图」直接编辑。</div>
+    </div>
+  </section>
+
+  <!-- Full-Resolution Lightbox -->
+  <div class="lightbox hidden" id="lightbox" onclick="closeLightbox()"></div>
+
+  <script>
+    let appState = {
+      chapters: [],
+      selectedIndices: new Set(),
+      activeChapterIndex: null,
+      bible: {},
+      scenes: [],
+      t2iHistory: [],
+      i2iHistory: [],
+      i2iRefs: [], // [{ type: 'server'|'b64', rel_path?, data?, previewUrl, label }]
+      busy: false,
+      logsOpen: false
+    };
+
+    function switchMode(mode) {
+      document.getElementById('tabNovel').setAttribute('aria-selected', String(mode === 'novel'));
+      document.getElementById('tabT2I').setAttribute('aria-selected', String(mode === 't2i'));
+      document.getElementById('tabI2I').setAttribute('aria-selected', String(mode === 'i2i'));
+      document.getElementById('novelWorkspace').classList.toggle('hidden', mode !== 'novel');
+      document.getElementById('t2iWorkspace').classList.toggle('hidden', mode !== 't2i');
+      document.getElementById('i2iWorkspace').classList.toggle('hidden', mode !== 'i2i');
+    }
+
+    function toggleDenoiseRow() {
+      const m = document.getElementById('i2iMode').value;
+      document.getElementById('denoiseRow').style.display = m === 'denoise' ? 'block' : 'none';
+    }
+
+    async function blobToBase64(file) {
+      const buf = await file.arrayBuffer();
+      let binary = '';
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+
+    function insertI2ITag(slotIdx) {
+      const ta = document.getElementById('i2iPrompt');
+      const tag = `<image${slotIdx}>`;
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + tag + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + tag.length;
+    }
+
+    function renderI2IRefs() {
+      const el = document.getElementById('i2iRefList');
+      if (!appState.i2iRefs.length) {
+        el.innerHTML = '';
+        return;
+      }
+      el.innerHTML = appState.i2iRefs.map((ref, idx) => `<div class="i2i-ref-card">
+        <img src="${esc(ref.previewUrl)}" alt="Ref ${idx + 1}" onclick="openLightbox('${esc(ref.previewUrl)}')" />
+        <div class="i2i-ref-actions">
+          <button type="button" class="badge anchor-ref" style="cursor:pointer" title="点击插入提示词" onclick="insertI2ITag(${idx + 1})">&lt;image${idx + 1}&gt;</button>
+          <div style="display:flex;gap:2px">
+            <button type="button" class="btn-ghost" style="padding:1px 5px;font-size:0.72rem" onclick="moveI2IRef(${idx}, -1)" ${idx === 0 ? 'disabled' : ''}>←</button>
+            <button type="button" class="btn-ghost" style="padding:1px 5px;font-size:0.72rem" onclick="moveI2IRef(${idx}, 1)" ${idx === appState.i2iRefs.length - 1 ? 'disabled' : ''}>→</button>
+            <button type="button" class="btn-ghost" style="padding:1px 5px;font-size:0.72rem" onclick="removeI2IRef(${idx})">×</button>
+          </div>
+        </div>
+      </div>`).join('');
+    }
+
+    async function addLocalI2IRefs(inputEl) {
+      const files = Array.from(inputEl.files || []);
+      for (const f of files) {
+        if (appState.i2iRefs.length >= 8) {
+          alert('单次图生图最多支持 8 张参考图');
+          break;
+        }
+        const b64 = await blobToBase64(f);
+        appState.i2iRefs.push({
+          type: 'b64',
+          data: b64,
+          previewUrl: URL.createObjectURL(f),
+          label: f.name
+        });
+      }
+      inputEl.value = '';
+      renderI2IRefs();
+    }
+
+    function moveI2IRef(idx, delta) {
+      const ni = idx + delta;
+      if (ni < 0 || ni >= appState.i2iRefs.length) return;
+      const tmp = appState.i2iRefs[idx];
+      appState.i2iRefs[idx] = appState.i2iRefs[ni];
+      appState.i2iRefs[ni] = tmp;
+      renderI2IRefs();
+    }
+
+    function removeI2IRef(idx) {
+      appState.i2iRefs.splice(idx, 1);
+      renderI2IRefs();
+    }
+
+    function clearI2IRefs() {
+      appState.i2iRefs = [];
+      renderI2IRefs();
+    }
+
+    function sendToI2I(relPath, imgUrl) {
+      if (appState.i2iRefs.length >= 8) {
+        alert('图生图参考队列已满（最多 8 张），请先移除不需要的参考图。');
+      } else {
+        appState.i2iRefs.push({
+          type: 'server',
+          rel_path: relPath,
+          previewUrl: imgUrl,
+          label: relPath
+        });
+        renderI2IRefs();
+      }
+      switchMode('i2i');
+    }
+
+    function setStyle(s) {
+      document.getElementById('styleInput').value = s;
+    }
+
+    function toggleLogs() {
+      appState.logsOpen = !appState.logsOpen;
+      document.getElementById('logBox').style.display = appState.logsOpen ? 'block' : 'none';
+    }
+
+    function openLightbox(url) {
+      const box = document.getElementById('lightbox');
+      box.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = 'Full resolution preview';
+      box.appendChild(img);
+      box.classList.remove('hidden');
+    }
+
+    function closeLightbox() {
+      const box = document.getElementById('lightbox');
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s == null ? '' : String(s);
+      return d.innerHTML;
+    }
+
+    // Book Upload (supports click & drag-drop)
+    const dropzone = document.getElementById('bookDropzone');
+    const fileInput = document.getElementById('bookFileInput');
+
+    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) uploadBookFile(e.dataTransfer.files[0]);
+    });
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files && fileInput.files[0]) uploadBookFile(fileInput.files[0]);
+    });
+
+    async function uploadBookFile(file) {
+      document.getElementById('jobStatusText').textContent = `正在上传并解析《${file.name}》...`;
+      try {
+        const buf = await file.arrayBuffer();
+        const res = await fetch('/api/upload_book', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Filename': encodeURIComponent(file.name)
+          },
+          body: buf
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '解析书籍失败');
+        appState.chapters = data.chapters || [];
+        // Default select the first narrative chapter (skipping front-matter like 书籍信息 / 前言)
+        const firstStory = firstNarrativeChapters(appState.chapters, 1);
+        appState.selectedIndices = new Set(firstStory.map(c => c.index));
+        document.getElementById('bookTitleLabel').textContent = `${data.title} (${data.format.toUpperCase()})`;
+        document.getElementById('bookMetaLabel').textContent = `共解析出 ${appState.chapters.length} 个章节 · 点击下方勾选要生成的章节`;
+        document.getElementById('chapterSection').style.display = 'block';
+        renderChapterList();
+        if (firstStory.length) previewChapter(firstStory[0].index);
+        document.getElementById('jobStatusText').textContent = `已解析《${data.title}》共 ${appState.chapters.length} 章。请勾选目标章节后开始拆镜或一键出图。`;
+      } catch (err) {
+        document.getElementById('jobStatusText').textContent = `上传失败：${err.message}`;
+      }
+    }
+
+    function isFrontMatterChapter(c) {
+      const t = (c.title || '').trim();
+      if (c.char_count < 120) return true;
+      return /^(书籍信息|版权|出版说明|目录|前言|代序|译者序|导读|致谢|封面|扉页)$/i.test(t);
+    }
+
+    function firstNarrativeChapters(chapters, n) {
+      if (!chapters.length) return [];
+      const story = chapters.filter(c => !isFrontMatterChapter(c));
+      return (story.length ? story : chapters).slice(0, n);
+    }
+
+    function selectChapters(mode) {
+      if (mode === 'all') {
+        appState.selectedIndices = new Set(appState.chapters.map(c => c.index));
+      } else if (mode === 'none') {
+        appState.selectedIndices = new Set();
+      } else if (mode === 'first3') {
+        appState.selectedIndices = new Set(firstNarrativeChapters(appState.chapters, 3).map(c => c.index));
+      }
+      renderChapterList();
+    }
+
+    function toggleChapterCheck(idx, ev) {
+      ev.stopPropagation();
+      if (appState.selectedIndices.has(idx)) appState.selectedIndices.delete(idx);
+      else appState.selectedIndices.add(idx);
+      updateSelectionButtons();
+    }
+
+    function updateSelectionButtons() {
+      const count = appState.selectedIndices.size;
+      document.getElementById('selectedCountLabel').textContent = `已选 ${count} / ${appState.chapters.length} 章`;
+      const canRun = count > 0 && !appState.busy;
+      document.getElementById('btnRunAll').disabled = !canRun;
+      document.getElementById('btnExtractOnly').disabled = !canRun;
+      document.getElementById('btnRenderOnly').disabled = (appState.scenes.length === 0 || appState.busy);
+    }
+
+    function renderChapterList() {
+      const q = (document.getElementById('chapterSearch').value || '').trim().toLowerCase();
+      const box = document.getElementById('chapterList');
+      const filtered = appState.chapters.filter(c => !q || c.title.toLowerCase().includes(q));
+      box.innerHTML = filtered.map(c => {
+        const checked = appState.selectedIndices.has(c.index) ? 'checked' : '';
+        const active = appState.activeChapterIndex === c.index ? 'active' : '';
+        return `<div class="chapter-row ${active}" onclick="previewChapter(${c.index})">
+          <input type="checkbox" ${checked} onclick="toggleChapterCheck(${c.index}, event)" />
+          <span class="chapter-name" title="${esc(c.title)}">${esc(c.title)}</span>
+          <span class="chapter-len num">${c.char_count}字</span>
+        </div>`;
+      }).join('');
+      updateSelectionButtons();
+    }
+
+    async function previewChapter(index) {
+      appState.activeChapterIndex = index;
+      renderChapterList();
+      try {
+        const res = await fetch(`/api/chapter?index=${index}`);
+        const data = await res.json();
+        if (!data.ok) return;
+        document.getElementById('readerPanel').style.display = 'block';
+        document.getElementById('readerTitle').textContent = data.title;
+        document.getElementById('readerWordCount').textContent = `${data.text.length} 字`;
+        const paras = data.text.split(/\n+/).filter(Boolean).map(p => `<p>${esc(p)}</p>`).join('');
+        document.getElementById('readerBody').innerHTML = paras;
+      } catch (_e) {}
+    }
+
+    function toggleManualPagesRow() {
+      const p = document.getElementById('pacingMode').value;
+      document.getElementById('manualPagesRow').style.display = p === 'manual' ? 'block' : 'none';
+    }
+
+    function parseSize(val) {
+      const [w, h] = val.split('x').map(Number);
+      return { width: w || 1024, height: h || 1024 };
+    }
+
+    async function startNovelJob(action) {
+      const indices = Array.from(appState.selectedIndices).sort((a, b) => a - b);
+      if (!indices.length) return;
+      const { width, height } = parseSize(document.getElementById('aspectPreset').value);
+      const pacing = document.getElementById('pacingMode').value;
+      const llm_tier = document.getElementById('llmTier').value;
+      const payload = {
+        chapter_indices: indices,
+        pacing,
+        llm_tier,
+        scenes_per_chapter: pacing === 'manual' ? (Number(document.getElementById('scenesPerChapter').value) || 10) : null,
+        style: document.getElementById('styleInput').value.trim(),
+        width,
+        height
+      };
+      const endpoint = action === 'extract' ? '/api/extract_storyboard' : '/api/run_all';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        alert(data.error || '任务启动失败');
+        return;
+      }
+      pollServerState();
+    }
+
+    async function savePlanEdits() {
+      const updatedBible = {};
+      for (const [cid, card] of Object.entries(appState.bible)) {
+        const appEl = document.getElementById(`char_app_${cid}`);
+        const outEl = document.getElementById(`char_out_${cid}`);
+        const alEl = document.getElementById(`char_alias_${cid}`);
+        updatedBible[cid] = {
+          ...card,
+          appearance: appEl ? appEl.value : card.appearance,
+          current_outfit: outEl ? outEl.value : card.current_outfit,
+          aliases: alEl ? alEl.value : (card.aliases || [])
+        };
+      }
+      const updatedScenes = appState.scenes.map(sc => {
+        const pEl = document.getElementById(`scene_prompt_${sc.scene_id}`);
+        return {
+          ...sc,
+          character_ids: sc.character_ids || [],
+          visual_prompt: pEl ? pEl.value : sc.visual_prompt
+        };
+      });
+      await fetch('/api/update_plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bible: updatedBible, scenes: updatedScenes })
+      });
+      await pollServerState();
+    }
+
+    function previewPresetCharFile(inputEl) {
+      const strip = document.getElementById('presetCharPreviewStrip');
+      const files = Array.from(inputEl.files || []).slice(0, 6);
+      if (!files.length) {
+        strip.style.display = 'none';
+        strip.innerHTML = '';
+        return;
+      }
+      strip.style.display = 'flex';
+      strip.innerHTML = files.map(f => {
+        const u = URL.createObjectURL(f);
+        return `<div class="anchor-mini"><img src="${u}" alt="预览" /></div>`;
+      }).join('');
+    }
+
+    async function addPresetCharacter() {
+      const nameEl = document.getElementById('presetCharName');
+      const aliasEl = document.getElementById('presetCharAliases');
+      const appEl = document.getElementById('presetCharAppearance');
+      const fileEl = document.getElementById('presetCharFile');
+      const name = nameEl.value.trim();
+      if (!name) {
+        alert('请先填写角色名称（如：林娘子）');
+        nameEl.focus();
+        return;
+      }
+      const files = Array.from(fileEl.files || []).slice(0, 6);
+      const images_b64 = [];
+      for (const f of files) {
+        images_b64.push(await blobToBase64(f));
+      }
+      const res = await fetch('/api/upsert_character', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          aliases: aliasEl.value.trim(),
+          appearance: appEl.value.trim(),
+          images_b64,
+          append: true
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        alert(data.error || '保存角色参考图失败');
+        return;
+      }
+      nameEl.value = '';
+      aliasEl.value = '';
+      appEl.value = '';
+      fileEl.value = '';
+      const strip = document.getElementById('presetCharPreviewStrip');
+      strip.style.display = 'none';
+      strip.innerHTML = '';
+      lastRenderHash = '';
+      await pollServerState();
+    }
+
+    async function bindGalleryImageToCharacter(relPath) {
+      const existingNames = Object.values(appState.bible || {}).map(c => c.name).filter(Boolean);
+      const hint = existingNames.length ? `（已有角色：${existingNames.join('、')}；同名将自动追加为多角度参考图）` : '';
+      const name = window.prompt(`输入要绑定此参考图的角色名称${hint}：`, existingNames[0] || '');
+      if (!name || !name.trim()) return;
+      const res = await fetch('/api/upsert_character', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          source_rel_path: relPath,
+          append: true
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        alert(data.error || '绑定角色参考图失败');
+        return;
+      }
+      lastRenderHash = '';
+      await pollServerState();
+      switchMode('novel');
+    }
+
+    async function clearCustomAnchor(cid, index = null) {
+      const payload = index === null ? { char_id: cid } : { char_id: cid, index };
+      await fetch('/api/clear_anchor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      lastRenderHash = '';
+      await pollServerState();
+    }
+
+    async function deleteCharacterCard(cid, name) {
+      if (!window.confirm(`确定移除角色「${name}」及其全部参考图吗？`)) return;
+      await fetch('/api/delete_character', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ char_id: cid })
+      });
+      lastRenderHash = '';
+      await pollServerState();
+    }
+
+    async function toggleSceneCharacterRef(sceneId, cid) {
+      const sc = appState.scenes.find(s => s.scene_id === sceneId);
+      if (!sc) return;
+      const cur = Array.isArray(sc.character_ids) ? [...sc.character_ids] : [];
+      const idx = cur.indexOf(cid);
+      if (idx >= 0) {
+        cur.splice(idx, 1);
+      } else {
+        if (cur.length >= 8) cur.shift();
+        cur.push(cid);
+      }
+      sc.character_ids = cur;
+      lastRenderHash = '';
+      await savePlanEdits();
+    }
+
+    async function startRenderPlan(onlySceneId = null, onlyCharId = null) {
+      await savePlanEdits();
+      const { width, height } = parseSize(document.getElementById('aspectPreset').value);
+      const res = await fetch('/api/render_storyboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          width,
+          height,
+          only_scene_id: onlySceneId,
+          only_char_id: onlyCharId
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) alert(data.error || '渲染启动失败');
+      pollServerState();
+    }
+
+    async function uploadCustomAnchor(cid, inputEl, mode = 'replace') {
+      const files = Array.from(inputEl.files || []);
+      if (!files.length) return;
+      for (let i = 0; i < files.length; i++) {
+        const buf = await files[i].arrayBuffer();
+        const curMode = (mode === 'append' || i > 0) ? 'append' : 'replace';
+        const res = await fetch(`/api/upload_anchor?char_id=${encodeURIComponent(cid)}&mode=${curMode}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          alert(err.error || '上传参考图失败');
+          break;
+        }
+      }
+      inputEl.value = '';
+      lastRenderHash = '';
+      pollServerState();
+    }
+
+    function renderCastAndScenes(bible, scenes) {
+      const castEl = document.getElementById('castContainer');
+      const entries = Object.values(bible || {});
+      if (!entries.length) {
+        castEl.className = 'empty-hint';
+        castEl.innerHTML = '可直接用上方表单提前上传某个角色的多张参考图，或先点击左侧「1. 仅拆解分镜」让导演模型自动提取全书人物后再逐个传图替换/追加。';
+      } else {
+        castEl.className = 'cast-list';
+        castEl.innerHTML = entries.map(c => {
+          const urls = (Array.isArray(c.anchor_urls) && c.anchor_urls.length)
+            ? c.anchor_urls
+            : (c.anchor_url ? [c.anchor_url] : []);
+          const imgHtml = urls.length
+            ? `<img class="anchor-thumb" src="${esc(urls[0])}" alt="${esc(c.name)}" onclick="openLightbox('${esc(urls[0])}')" />`
+            : `<div class="anchor-placeholder">待生成定妆照</div>`;
+          const stripHtml = urls.length > 1
+            ? `<div class="anchor-strip">${urls.map((u, idx) => `<div class="anchor-mini">
+                <img src="${esc(u)}" alt="${esc(c.name)} #${idx + 1}" onclick="openLightbox('${esc(u)}')" />
+                <button type="button" class="anchor-mini-del" title="移除此参考图" onclick="clearCustomAnchor('${esc(c.id)}', ${idx})" ${appState.busy ? 'disabled' : ''}>×</button>
+              </div>`).join('')}</div>`
+            : '';
+          const lockBadge = c.anchor_locked
+            ? `<span class="badge locked-ref">已锁 ${urls.length} 张参考图</span>`
+            : (urls.length ? `<span class="badge">自动定妆照 (${urls.length})</span>` : '');
+          const clearBtn = urls.length
+            ? `<button type="button" class="btn-ghost" style="padding:4px 6px;font-size:0.74rem" onclick="clearCustomAnchor('${esc(c.id)}', null)" ${appState.busy ? 'disabled' : ''}>清空</button>`
+            : '';
+          const aliasText = Array.isArray(c.aliases) ? c.aliases.join(', ') : '';
+          return `<div class="cast-item">
+            <div>
+              ${imgHtml}
+              ${stripHtml}
+              <div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">
+                <label class="btn-link btn-secondary" style="flex:1;padding:4px 6px;font-size:0.74rem;cursor:pointer;text-align:center">
+                  ${urls.length ? '+ 追加图' : '上传参考图'}
+                  <input type="file" accept="image/*" multiple style="display:none" onchange="uploadCustomAnchor('${esc(c.id)}', this, '${urls.length ? 'append' : 'replace'}')" />
+                </label>
+                ${urls.length ? `<label class="btn-link btn-ghost" style="padding:4px 6px;font-size:0.74rem;cursor:pointer">
+                  换图
+                  <input type="file" accept="image/*" multiple style="display:none" onchange="uploadCustomAnchor('${esc(c.id)}', this, 'replace')" />
+                </label>` : ''}
+                <button type="button" class="btn-ghost" style="padding:4px 6px;font-size:0.74rem" onclick="startRenderPlan(null, '${esc(c.id)}')" ${appState.busy ? 'disabled' : ''}>重抽</button>
+                ${clearBtn}
+              </div>
+            </div>
+            <div style="display:grid;gap:6px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <strong>${esc(c.name)}</strong>
+                  ${lockBadge}
+                  <span class="badge anchor-ref">${esc(c.id)}</span>
+                </div>
+                <button type="button" class="btn-ghost" style="padding:2px 6px;font-size:0.72rem" onclick="deleteCharacterCard('${esc(c.id)}', '${esc(c.name)}')" ${appState.busy ? 'disabled' : ''}>删除</button>
+              </div>
+              <input type="text" id="char_alias_${esc(c.id)}" value="${esc(aliasText)}" placeholder="别名（逗号分隔，方便拆镜自动匹配此角色）" />
+              <textarea id="char_app_${esc(c.id)}" rows="2" placeholder="固定外貌骨相 (English，留空可由拆镜自动补全)">${esc(c.appearance)}</textarea>
+              <input type="text" id="char_out_${esc(c.id)}" value="${esc(c.current_outfit || '')}" placeholder="当前服饰 (English)" />
+            </div>
+          </div>`;
+        }).join('');
+      }
+
+      const scEl = document.getElementById('scenesContainer');
+      if (!scenes || !scenes.length) {
+        scEl.className = 'empty-hint';
+        scEl.innerHTML = '生成的每张高清插图会实时流式显示在这里，支持点击放大查看原图、修改英文分镜词后单张重绘或单独保存 PNG。';
+      } else {
+        scEl.className = 'scene-list';
+        scEl.innerHTML = scenes.map((sc, i) => {
+          const activeIds = sc.character_ids || [];
+          const refChips = activeIds.slice(0, 8).map((cid, idx) => {
+            const c = bible[cid];
+            const nm = (c && c.name) || cid;
+            const cnt = c && c.anchor_count > 1 ? `×${c.anchor_count}` : '';
+            return `<span class="badge anchor-ref">#${idx + 1} ${esc(nm)}${cnt}</span>`;
+          }).join('');
+          const pickerHtml = entries.length
+            ? `<div class="ref-picker-row">
+                <span style="font-size:0.74rem;color:var(--ink-muted)">本幕锁脸参考（点击切换，最多同时锁 8 张参考图）：</span>
+                ${entries.map(c => {
+                  const pos = activeIds.indexOf(c.id);
+                  const isAct = pos >= 0;
+                  const cntTag = c.anchor_count > 1 ? ` (${c.anchor_count}图)` : '';
+                  return `<button type="button" class="ref-toggle-chip ${isAct ? 'active' : ''}" onclick="toggleSceneCharacterRef('${esc(sc.scene_id)}', '${esc(c.id)}')" ${appState.busy ? 'disabled' : ''}>${isAct ? '✓ ' : ''}${esc(c.name)}${cntTag}</button>`;
+                }).join('')}
+              </div>`
+            : '';
+          const frameInner = sc.image_url
+            ? `<img src="${esc(sc.image_url)}" alt="${esc(sc.scene_id)}" onclick="openLightbox('${esc(sc.image_url)}')" />`
+            : `<span style="font-size:0.82rem;color:var(--ink-muted)">等待 ComfyUI 渲染...</span>`;
+          const dlBtn = sc.image_url
+            ? `<a class="btn-link btn-secondary" href="${esc(sc.image_url)}&download=1" download="${esc(sc.scene_id)}.png">下载 PNG</a>
+               <button type="button" class="btn-ghost" onclick="sendToI2I('${esc(sc.image_rel_path)}', '${esc(sc.image_url)}')">加入图生图参考</button>`
+            : '';
+          return `<article class="scene-row">
+            <div style="display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+              <div>
+                <div class="scene-meta">
+                  <span class="badge num">#${i + 1} · ${esc(sc.chapter_title)}</span>
+                  ${refChips}
+                </div>
+                ${pickerHtml}
+                <blockquote class="scene-quote">${esc(sc.excerpt)}</blockquote>
+                <label class="field-label" for="scene_prompt_${esc(sc.scene_id)}">画面英文提示词（可编辑后点单张重绘）</label>
+                <textarea id="scene_prompt_${esc(sc.scene_id)}" rows="5">${esc(sc.visual_prompt)}</textarea>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn-secondary" onclick="startRenderPlan('${esc(sc.scene_id)}', null)" ${appState.busy ? 'disabled' : ''}>单张重绘此幕</button>
+                ${dlBtn}
+              </div>
+            </div>
+            <div class="scene-frame">${frameInner}</div>
+          </article>`;
+        }).join('');
+      }
+    }
+
+    async function fileToBase64(inputEl) {
+      if (!inputEl.files || !inputEl.files[0]) return null;
+      const buf = await inputEl.files[0].arrayBuffer();
+      let binary = '';
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+
+    async function runT2I() {
+      const prompt = document.getElementById('t2iPrompt').value.trim();
+      if (!prompt) return;
+      const { width, height } = parseSize(document.getElementById('t2iSize').value);
+      const payload = {
+        prompt,
+        negative_prompt: document.getElementById('t2iNeg').value.trim(),
+        width,
+        height,
+        quality_mode: document.getElementById('t2iQuality').value,
+        count: Number(document.getElementById('t2iCount').value) || 1,
+        seed: Number(document.getElementById('t2iSeed').value)
+      };
+      const res = await fetch('/api/t2i', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) alert(data.error || '文生图启动失败');
+      pollServerState();
+    }
+
+    async function runI2I() {
+      const prompt = document.getElementById('i2iPrompt').value.trim();
+      if (!prompt) { alert('请填写图生图编辑指令'); return; }
+      if (!appState.i2iRefs.length) {
+        alert('请先上传至少 1 张参考图，或从其他画廊点击「加入图生图参考」');
+        return;
+      }
+      const ordered_refs = appState.i2iRefs.slice(0, 8).map(r => (
+        r.type === 'server'
+          ? { type: 'server', rel_path: r.rel_path }
+          : { type: 'b64', data: r.data }
+      ));
+      const { width, height } = parseSize(document.getElementById('i2iSize').value);
+      const payload = {
+        prompt,
+        width,
+        height,
+        i2i_mode: document.getElementById('i2iMode').value,
+        denoise: Number(document.getElementById('i2iDenoise').value) || 0.65,
+        quality_mode: document.getElementById('i2iQuality').value,
+        seed: Number(document.getElementById('i2iSeed').value),
+        ordered_refs
+      };
+      const res = await fetch('/api/i2i', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) alert(data.error || '图生图启动失败');
+      pollServerState();
+    }
+
+    function renderT2IGallery(items) {
+      const el = document.getElementById('t2iGallery');
+      if (!items || !items.length) return;
+      el.className = 'cast-list';
+      el.innerHTML = items.map(it => `<div class="panel" style="background:var(--bg-input);padding:12px">
+        <div class="scene-frame" style="margin-bottom:10px">
+          <img src="${esc(it.url)}" alt="T2I Output" onclick="openLightbox('${esc(it.url)}')" />
+        </div>
+        <div class="scene-meta">
+          <span class="badge num">${it.width}×${it.height} · ${it.steps}步</span>
+          <span class="badge num">seed ${it.seed} · ${it.elapsed_sec}s</span>
+        </div>
+        <p style="font-size:0.82rem;color:var(--ink-secondary);margin:0 0 10px">${esc(it.prompt)}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a class="btn-link btn-secondary" style="flex:1" href="${esc(it.url)}&download=1" download="${esc(it.filename)}">下载 PNG</a>
+          <button type="button" class="btn-ghost" onclick="sendToI2I('${esc(it.rel_path)}', '${esc(it.url)}')">送入图生图</button>
+          <button type="button" class="btn-ghost" onclick="bindGalleryImageToCharacter('${esc(it.rel_path)}')">设为角色参考图</button>
+        </div>
+      </div>`).join('');
+    }
+
+    function renderI2IGallery(items) {
+      const el = document.getElementById('i2iGallery');
+      if (!items || !items.length) return;
+      el.className = 'scene-list';
+      el.innerHTML = items.map(it => {
+        const refsHtml = (it.ref_urls || []).map((u, idx) =>
+          `<img src="${esc(u)}" alt="Input ${idx + 1}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--border-subtle);cursor:zoom-in" onclick="openLightbox('${esc(u)}')" />`
+        ).join('');
+        const modeTag = it.i2i_mode === 'denoise' ? `重绘幅度 ${it.denoise}` : '语义锁脸编辑';
+        return `<div class="scene-row">
+          <div style="display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+            <div>
+              <div class="scene-meta">
+                <span class="badge">${esc(modeTag)}</span>
+                <span class="badge num">${it.width}×${it.height} · ${it.elapsed_sec}s</span>
+              </div>
+              <p style="font-size:0.86rem;color:var(--ink-primary);margin:6px 0 12px">${esc(it.prompt)}</p>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span style="font-size:0.76rem;color:var(--ink-muted)">输入参考：</span>
+                ${refsHtml}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a class="btn-link btn-secondary" href="${esc(it.url)}&download=1" download="${esc(it.filename)}">下载结果 PNG</a>
+              <button type="button" class="btn-ghost" onclick="sendToI2I('${esc(it.rel_path)}', '${esc(it.url)}')">继续图生图迭代</button>
+              <button type="button" class="btn-ghost" onclick="bindGalleryImageToCharacter('${esc(it.rel_path)}')">设为角色参考图</button>
+            </div>
+          </div>
+          <div class="scene-frame">
+            <img src="${esc(it.url)}" alt="I2I Output" onclick="openLightbox('${esc(it.url)}')" />
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    // Avoid overwriting user textarea edits while idle
+    let lastRenderHash = '';
+
+    async function cancelActiveJob() {
+      const btn = document.getElementById('btnCancelJob');
+      btn.disabled = true;
+      try {
+        await fetch('/api/cancel_job', { method: 'POST', body: '{}' });
+      } catch (_e) {}
+      setTimeout(() => { btn.disabled = false; pollServerState(); }, 600);
+    }
+
+    async function pollServerState() {
+      try {
+        const res = await fetch('/api/state');
+        const st = await res.json();
+        appState.busy = Boolean(st.busy);
+        document.getElementById('btnCancelJob').classList.toggle('hidden', !appState.busy);
+        if (!appState.chapters.length && st.chapters && st.chapters.length) {
+          appState.chapters = st.chapters;
+          const firstStory = firstNarrativeChapters(appState.chapters, 1);
+          appState.selectedIndices = new Set(firstStory.map(c => c.index));
+          document.getElementById('bookTitleLabel').textContent = `${st.book_title || '已缓存书籍'} (${(st.book_format || 'book').toUpperCase()})`;
+          document.getElementById('bookMetaLabel').textContent = `共解析出 ${appState.chapters.length} 个章节 · 点击下方勾选要生成的章节`;
+          document.getElementById('chapterSection').style.display = 'block';
+          renderChapterList();
+          if (firstStory.length) previewChapter(firstStory[0].index);
+        }
+        document.getElementById('gpuLabel').textContent = `${st.gpu_name || 'Colab GPU'} · ${st.stage_label || '空闲'}`;
+        const dot = document.getElementById('statusDot');
+        dot.className = 'status-dot' + (st.busy ? ' busy' : (st.last_error ? ' err' : ''));
+        document.getElementById('jobStatusText').textContent = st.status_message || '就绪';
+        const prog = st.progress || {};
+        const progWrap = document.getElementById('jobProgressWrap');
+        const showProg = Boolean(st.busy) && Number(prog.total || 0) > 0;
+        progWrap.classList.toggle('hidden', !showProg);
+        if (showProg) {
+          const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
+          document.getElementById('jobProgressFill').style.width = `${pct}%`;
+          const etaLabel = prog.eta_text ? ` · 剩余 ${prog.eta_text}` : '';
+          document.getElementById('jobProgressMeta').textContent = `${pct}%${etaLabel}`;
+        }
+        document.getElementById('logBox').textContent = (st.logs || []).join('\n') || '暂无日志';
+        document.getElementById('btnT2IRender').disabled = appState.busy;
+        document.getElementById('btnI2IRender').disabled = appState.busy;
+
+        const hash = JSON.stringify({ b: st.bible, s: st.scenes, busy: st.busy });
+        if (hash !== lastRenderHash) {
+          lastRenderHash = hash;
+          appState.bible = st.bible || {};
+          appState.scenes = st.scenes || [];
+          renderCastAndScenes(appState.bible, appState.scenes);
+        }
+        renderT2IGallery(st.t2i_history || []);
+        renderI2IGallery(st.i2i_history || []);
+        updateSelectionButtons();
+      } catch (_e) {}
+    }
+
+    setInterval(pollServerState, 1500);
+    pollServerState();
+  </script>
+</body>
+</html>

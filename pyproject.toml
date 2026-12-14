@@ -1,0 +1,15 @@
+[project]
+name = "colab-image"
+version = "0.1.0"
+description = "100% Colab-resident Uncensored Qwen-Image-2.1 + Uncensored LLM novel-to-illustration pipeline"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
