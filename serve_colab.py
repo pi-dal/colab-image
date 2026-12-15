@@ -125,7 +125,7 @@ def main() -> None:
                 print(f"[web] Setup complete on Colab {gpu} ({session_name} / {endpoint}).", flush=True)
                 return
 
-        proxy_cmd = f"colab ssh --proxy-mode -i {shlex.quote(identity)} -s {shlex.quote(session_name)}"
+        proxy_cmd = f"colab ssh --force --proxy-mode -i {shlex.quote(identity)} -s {shlex.quote(session_name)}"
         ssh_cmd = [
             "ssh",
             "-N",
