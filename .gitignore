@@ -11,6 +11,15 @@ build/
 # Tooling / internal metadata (not part of the open-source project)
 .artideck/
 .active_web_session.txt
+.active_web_pid.txt
+.impeccable/review/
+.impeccable/mocks/
+auto_finish_remote.py
+auto_finish_report.txt
+auto_finish_watch.log
+build_illustrated_pdf.py
+sync_verify_and_stop.py
+watch_and_stop_colab.py
 
 # Generated outputs
 outputs/

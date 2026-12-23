@@ -175,7 +175,10 @@ def build_director_messages(
         "In `characters`, ONLY output newly introduced characters or characters whose `current_outfit` changed "
         "in this passage (omit unchanged characters already in `known_character_bible`). "
         "Keep output compact and fast: `excerpt` <= 28 characters; each `visual_prompt` concise 45-75 words of vivid, pronoun-free "
-        "English describing framing, lighting, setting, pose, expression, and action for Qwen-Image-2.1. "
+        "English describing framing, lighting, setting, each character's exact clothing/attire/undress state for THIS moment, pose, expression, and action for Qwen-Image-2.1. "
+        "CRITICAL SUBJECT COUNT RULE: In `visual_prompt`, refer to every character in `character_ids` ONLY by their exact `{{id}}` token "
+        "(for example `{{lin_wan}}` or `{{char_1a99da}}`) — do NOT invent pinyin/English character names or add unrequested background servants/bystanders/onlookers. "
+        "Explicitly limit the frame to ONLY the characters listed in `character_ids`. "
         "Respond ONLY with valid compact JSON matching this schema:\n"
         "{\n"
         '  "global_style": "consistent visual aesthetic string",\n'
@@ -328,6 +331,147 @@ def _format_image_tags(slots: list[int]) -> str:
     return ", ".join(tags[:-1]) + f", and {tags[-1]}"
 
 
+def _infer_subject_role(card: CharacterCard | None) -> str:
+    if not card:
+        return "person"
+    blob = f"{card.name} {card.appearance} {' '.join(card.aliases or [])}".lower()
+    female_hits = ("woman", "female", "girl", "lady", "maid", "wife", "daughter", "娘子", "夫人", "小姐", "丫鬟", "女子", "女")
+    male_hits = ("man", "male", "boy", "nobleman", "general", "official", "clerk", "husband", "衙内", "教头", "官", "男")
+    if any(k in blob for k in female_hits):
+        return "woman"
+    if any(k in blob for k in male_hits):
+        return "man"
+    return "person"
+
+
+_COMMON_SCENE_STARTERS = {
+    "close", "medium", "wide", "low", "high", "full", "extreme", "interior", "exterior",
+    "classical", "traditional", "chinese", "intimate", "warm", "soft", "dimly", "blazing",
+    "opulent", "focus", "steamy", "sunlit", "dark", "bright", "solo", "two", "group",
+    "camera", "shot", "angle", "view", "scene", "woman", "man", "couple", "person",
+    "servant", "servants", "maid", "maids", "her", "his", "she", "he", "the", "a", "an",
+    "white", "black", "red", "blue", "green", "pink", "gold", "golden", "pale", "silver",
+    "nude", "naked", "bare", "sweat", "water", "pool", "bathhouse", "bedroom", "courtyard",
+}
+
+
+def _extract_name_patterns_for_card(cid: str, card: CharacterCard | None) -> list[str]:
+    patterns: list[str] = []
+    # 1. Explicit {{cid}} placeholder
+    patterns.append("{{" + cid + "}}")
+    # 2. ASCII cid slug without leading char_ (e.g. char_lin_chong -> "lin chong")
+    slug = re.sub(r"^char_", "", cid).replace("_", " ").strip()
+    if slug and re.fullmatch(r"[a-zA-Z ]+", slug) and len(slug) >= 3 and not re.fullmatch(r"[0-9a-f]{6}", slug):
+        patterns.append(slug)
+    # 3. Any ASCII name or alias on the card
+    if card:
+        for cand in [card.name, *(card.aliases or [])]:
+            c = str(cand or "").strip()
+            if c and re.fullmatch(r"[a-zA-Z][a-zA-Z .'-]{1,40}", c):
+                patterns.append(c)
+    return patterns
+
+
+def _infer_proper_name_gender(text: str, name: str) -> str | None:
+    """Heuristically classify an unmapped proper noun in a 2-person English prompt as woman/man."""
+    low_name = name.lower()
+    if any(k in low_name for k in ("niangzi", "furen", "xiaojie", "lady", "madam", "girl", "miss")):
+        return "woman"
+    if any(k in low_name for k in ("yanei", "yanenei", "yanene", "lord", "master", "sir", "general")):
+        return "man"
+    # Check local ~90-char window right after each occurrence of the name
+    fem_score = 0
+    male_score = 0
+    for m in re.finditer(re.escape(name), text):
+        win = text[m.end() : m.end() + 90].lower()
+        if any(k in win for k in ("her ", "she ", "breasts", "bra", "dress", "gown", "nightgown", "sash", "bracelet", "lipstick")):
+            fem_score += 1
+        if any(k in win for k in ("his ", "he ", "penis", "erection", "trousers", "chest hair", "muscular chest", "testicle", "groin", "smirk")):
+            male_score += 1
+    if fem_score > male_score:
+        return "woman"
+    if male_score > fem_score:
+        return "man"
+    return None
+
+
+def _anchor_prompt_subjects(
+    visual_prompt: str,
+    cid_info: list[tuple[str, CharacterCard | None, str, str]],
+    unambiguous_roles: dict[str, str],
+) -> str:
+    """Replace {{cid}} tokens, ASCII character names/aliases, and unmapped proper nouns / generic
+    roles in `visual_prompt` with unified `<imageN>` references so Qwen-Image-2.1 never double-counts
+    a character name and `<imageN>` as separate people."""
+    out = visual_prompt.strip()
+    if not out:
+        return out
+
+    used_tags: set[str] = set()
+
+    def _label_for(role: str, tag: str) -> str:
+        if tag not in used_tags:
+            used_tags.add(tag)
+            return f"the {role} ({tag})"
+        return f"the {role}"
+
+    # Pass 1: Replace explicit {{cid}} placeholders and known ASCII aliases/slugs
+    for cid, card, role, tag in cid_info:
+        for pat in _extract_name_patterns_for_card(cid, card):
+            if pat.startswith("{{"):
+                if pat in out:
+                    out = out.replace(pat, _label_for(role, tag), 1)
+                    out = out.replace(pat, f"the {role}")
+            else:
+                rx = re.compile(rf"\b{re.escape(pat)}(?:'s|’s)?\b", flags=re.IGNORECASE)
+                if rx.search(out):
+                    def _sub_known(m: re.Match[str], _r: str = role, _t: str = tag) -> str:
+                        poss = "'s" if m.group(0).endswith(("'s", "’s")) else ""
+                        return f"{_label_for(_r, _t)}{poss}"
+                    out = rx.sub(_sub_known, out)
+
+    # Pass 2: In scenes with unambiguous woman/man roles, resolve unmapped 2-word capitalized
+    # pinyin/translated names (e.g. "Lin Niangzi", "High Yanei", "Gao Yanenei") so they don't
+    # create phantom extra people alongside <image1>/<image2>.
+    if unambiguous_roles:
+        prop_rx = re.compile(r"\b([A-Z][a-z]{1,14}\s+[A-Z][a-z]{1,14})(?:'s|’s)?\b")
+        seen_names: list[str] = []
+        for m in prop_rx.finditer(out):
+            cand = m.group(1)
+            w1, w2 = cand.split()
+            # Keep if second word isn't a common scene word (e.g. "High Yanei" has "Yanei" not in common words)
+            if w1.lower() in _COMMON_SCENE_STARTERS and w2.lower() in _COMMON_SCENE_STARTERS:
+                continue
+            if w2.lower() in _COMMON_SCENE_STARTERS:
+                continue
+            if cand not in seen_names:
+                seen_names.append(cand)
+        for cand in seen_names:
+            g = _infer_proper_name_gender(out, cand)
+            if g and g in unambiguous_roles:
+                tag = unambiguous_roles[g]
+                rx = re.compile(rf"\b{re.escape(cand)}(?:'s|’s)?\b")
+                def _sub_prop(m: re.Match[str], _r: str = g, _t: str = tag) -> str:
+                    poss = "'s" if m.group(0).endswith(("'s", "’s")) else ""
+                    return f"{_label_for(_r, _t)}{poss}"
+                out = rx.sub(_sub_prop, out)
+
+    # Pass 3: Anchor first generic role mention ('the woman'/'woman', 'the man'/'man') if not yet tagged
+    for role, tag in unambiguous_roles.items():
+        if role not in ("woman", "man") or tag in used_tags or tag in out:
+            continue
+        pattern = re.compile(rf"\b((?:the|a)\s+)?({role})\b(?!\s*(?:from\s+)?<image|\s*\(<image)", flags=re.IGNORECASE)
+        m = pattern.search(out)
+        if m:
+            prefix = m.group(1) or ""
+            word = m.group(2)
+            replacement = f"{prefix}{word} from {tag}"
+            used_tags.add(tag)
+            out = out[: m.start()] + replacement + out[m.end() :]
+
+    return out
+
+
 def compile_anchored_scene_prompt(
     *,
     scene: SceneSpec,
@@ -335,20 +479,25 @@ def compile_anchored_scene_prompt(
     anchor_files: dict[str, str | list[str]],
     global_style: str,
     max_refs: int = 8,
+    locked_cids: set[str] | None = None,
+    max_per_char: int = 1,
 ) -> tuple[str, list[str]]:
-    """Bind multi-character & multi-angle reference images to <image1>..<imageN>.
+    """Bind character reference images cleanly to <image1>..<imageN>.
 
-    Allocates slots round-robin across present characters first so every appearing character
-    with an anchor gets at least one reference slot before additional angles of earlier
-    characters fill the remaining budget up to `max_refs` (max 16 for Qwen-Image-2.1).
+    - Defaults to strictly 1 primary reference image per character (`max_per_char=1`).
+    - Consolidates face-lock + outfit-decoupling + exact people-count into one compact
+      header (no repeated subject mentions that trigger duplicate people in diffusion).
+    - Rewrites `{{cid}}`, ASCII aliases, and unmapped pinyin names in `visual_prompt`
+      directly to their `<imageN>` tags.
     """
     cap = max(1, min(16, int(max_refs)))
+    per_char_cap = max(1, int(max_per_char))
+    locked_set = locked_cids or set()
     unique_cids: list[str] = []
     for cid in scene.character_ids:
         if cid not in unique_cids:
             unique_cids.append(cid)
 
-    # Normalize each character's anchor entry to a list of filenames
     char_ref_pool: dict[str, list[str]] = {}
     for cid in unique_cids:
         raw = anchor_files.get(cid)
@@ -361,7 +510,6 @@ def compile_anchored_scene_prompt(
         if files:
             char_ref_pool[cid] = files
 
-    # Round-robin allocation up to `cap`
     allocated_per_char: dict[str, list[str]] = {cid: [] for cid in unique_cids}
     total_allocated = 0
     round_idx = 0
@@ -369,7 +517,7 @@ def compile_anchored_scene_prompt(
         progressed = False
         for cid in unique_cids:
             pool = char_ref_pool.get(cid) or []
-            if round_idx < len(pool):
+            if round_idx < len(pool) and len(allocated_per_char[cid]) < per_char_cap:
                 allocated_per_char[cid].append(pool[round_idx])
                 total_allocated += 1
                 progressed = True
@@ -380,8 +528,11 @@ def compile_anchored_scene_prompt(
         round_idx += 1
 
     ref_files: list[str] = []
-    binding_clauses: list[str] = []
     extra_clauses: list[str] = []
+    role_counts: dict[str, int] = {}
+    role_first_tag: dict[str, str] = {}
+    cid_info: list[tuple[str, CharacterCard | None, str, str]] = []
+    face_lock_items: list[str] = []
 
     for cid in unique_cids:
         card = bible.get(cid)
@@ -393,21 +544,18 @@ def compile_anchored_scene_prompt(
                 slots.append(len(ref_files))
             tag_expr = _format_image_tags(slots)
             prep = "in" if len(slots) == 1 else "across"
-            if card:
-                detail_parts = [
-                    p
-                    for p in [
-                        card.appearance.strip(),
-                        f"wearing {card.current_outfit.strip()}" if card.current_outfit.strip() else "",
-                    ]
-                    if p
-                ]
-                detail_suffix = f": {', '.join(detail_parts)}" if detail_parts else ""
-                binding_clauses.append(
-                    f"Keep the exact facial identity, hair, and build of the person {prep} {tag_expr} ({card.name}{detail_suffix})."
-                )
+            role = _infer_subject_role(card)
+            role_counts[role] = role_counts.get(role, 0) + 1
+            if role not in role_first_tag:
+                role_first_tag[role] = f"<image{slots[0]}>"
+            cid_info.append((cid, card, role, f"<image{slots[0]}>"))
+
+            if card and cid not in locked_set and card.appearance.strip():
+                face_lock_items.append(f"the {role} {prep} {tag_expr} ({card.name}: {card.appearance.strip()})")
+            elif card and cid not in locked_set:
+                face_lock_items.append(f"the {role} {prep} {tag_expr} ({card.name})")
             else:
-                binding_clauses.append(f"Keep the exact identity of the person {prep} {tag_expr}.")
+                face_lock_items.append(f"the {role} {prep} {tag_expr}")
         elif card:
             detail_parts = [
                 p
@@ -420,10 +568,35 @@ def compile_anchored_scene_prompt(
             detail_inner = f" ({', '.join(detail_parts)})" if detail_parts else ""
             extra_clauses.append(f"Also present is {card.name}{detail_inner}.")
 
+    # Place exact people-count + scene/clothing description FIRST for highest attention weight,
+    # followed by concise positive face-only identity grounding (no "original clothing" negative
+    # phrasing that triggers pink-elephant outfit copying under Turbo CFG=1.0).
+    unambiguous_roles = {r: t for r, t in role_first_tag.items() if role_counts.get(r) == 1}
+    grounded_prompt = _anchor_prompt_subjects(scene.visual_prompt, cid_info, unambiguous_roles)
+
+    count_prefix = ""
+    total_chars = len(unique_cids)
+    if total_chars == 1 and len(face_lock_items) == 1:
+        count_prefix = "Solo scene with ONLY ONE person in the entire frame (no second person, no extra people)."
+    elif total_chars == 2 and len(face_lock_items) == 2:
+        count_prefix = "Two-person scene with ONLY TWO people in the entire frame (no third person, no extra characters, no bystanders)."
+    elif face_lock_items:
+        count_prefix = f"Scene with strictly ONLY {total_chars} people in the entire frame (no extra bystanders)."
+
+    identity_tail = ""
+    if len(face_lock_items) == 1:
+        identity_tail = f"Use ONLY the face and hairstyle of {face_lock_items[0]}."
+    elif len(face_lock_items) == 2:
+        identity_tail = f"Use ONLY the faces and hairstyles of {face_lock_items[0]} and {face_lock_items[1]}."
+    elif face_lock_items:
+        joined = ", ".join(face_lock_items[:-1]) + f", and {face_lock_items[-1]}"
+        identity_tail = f"Use ONLY the faces and hairstyles of {joined}."
+
     parts = [
-        *binding_clauses,
+        count_prefix,
+        grounded_prompt,
         *extra_clauses,
-        scene.visual_prompt.strip(),
+        identity_tail,
     ]
     if global_style:
         parts.append(f"Style: {global_style.strip()}.")

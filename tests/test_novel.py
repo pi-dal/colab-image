@@ -112,21 +112,31 @@ def test_compile_anchored_scene_prompt_binds_up_to_two_reference_anchors_and_inl
     assert "<image2>" in prompt_2
     assert "buzzcut, grey beard" in prompt_2
 
-    # Default multi-ref supports all 3 characters AND multiple angles per character with fair round-robin
+    # Default max_per_char=1 maps strictly 1 primary portrait per character (prevents extra-person hallucinations)
     multi_anchors = {
         "c1": ["c1_front.png", "c1_side.png", "c1_full.png"],
         "c2": ["c2_front.png", "c2_side.png"],
         "c3": ["c3_front.png"],
     }
+    prompt_one_per, refs_one_per = compile_anchored_scene_prompt(
+        scene=scene,
+        bible=bible,
+        anchor_files=multi_anchors,
+        global_style="cinematic film still",
+    )
+    assert refs_one_per == ["c1_front.png", "c2_front.png", "c3_front.png"]
+    assert "<image1>" in prompt_one_per and "<image2>" in prompt_one_per and "<image3>" in prompt_one_per
+
+    # Explicit max_per_char=2 supports multi-angle allocation when requested
     prompt_multi, refs_multi = compile_anchored_scene_prompt(
         scene=scene,
         bible=bible,
         anchor_files=multi_anchors,
         global_style="cinematic film still",
         max_refs=5,
+        max_per_char=2,
     )
     assert len(refs_multi) == 5
-    # Every character got at least 1 ref, plus extra angles for c1 and c2
     assert "c1_front.png" in refs_multi and "c1_side.png" in refs_multi
     assert "c2_front.png" in refs_multi and "c2_side.png" in refs_multi
     assert "c3_front.png" in refs_multi
@@ -228,4 +238,87 @@ def test_compile_anchored_scene_prompt_handles_blank_appearance_with_custom_anch
     assert refs == ["anchor_char_lin.png"]
     assert "(林娘子)" in prompt
     assert "(林娘子: )" not in prompt
+
+
+def test_compile_anchored_scene_prompt_grounds_subjects_and_omits_conflicting_llm_prose_for_locked_refs():
+    bible = {
+        "c_lin": CharacterCard(
+            id="c_lin",
+            name="林娘子",
+            appearance="LLM guessed generic face",
+            current_outfit="White silk robe",
+        ),
+        "c_gao": CharacterCard(
+            id="c_gao",
+            name="高衙内",
+            appearance="Handsome young nobleman",
+            current_outfit="Green robe",
+        ),
+    }
+    scene = SceneSpec(
+        scene_id="s10",
+        chapter_title="第十九回",
+        excerpt="浴池边",
+        character_ids=["c_lin", "c_gao"],
+        visual_prompt="Close-up in a steamy bathhouse. The woman leans against the man by the warm pool.",
+    )
+    prompt, refs = compile_anchored_scene_prompt(
+        scene=scene,
+        bible=bible,
+        anchor_files={"c_lin": ["lin1.png", "lin2.png", "lin3.png"], "c_gao": ["gao1.png"]},
+        global_style="cinematic film still",
+        locked_cids={"c_lin", "c_gao"},
+    )
+    # Strictly 1 primary portrait per character -> 2 refs for a 2-person scene (prevents 3rd-person hallucinations!)
+    assert refs == ["lin1.png", "gao1.png"]
+    assert "ONLY TWO people in the entire frame" in prompt
+    assert "original clothing" not in prompt
+    assert "Use ONLY the faces and hairstyles" in prompt
+    # Locked custom refs omit stale/guessed outfit & appearance text so reference likeness dominates
+    assert "White silk robe" not in prompt
+    assert "LLM guessed generic face" not in prompt
+    # Visual prompt generic subjects are inline-grounded to exact <imageN> slots BEFORE identity tail
+    assert "The woman from <image1>" in prompt
+    assert "the man from <image2>" in prompt
+    assert prompt.index("The woman from <image1>") < prompt.index("Use ONLY the faces and hairstyles")
+
+    # Verify {{cid}} tokens and unmapped pinyin names (Lin Niangzi / High Yanei / Gao Yanenei)
+    # are cleanly replaced with unified <image1>/<image2> references so no phantom extra people appear
+    scene_pinyin = SceneSpec(
+        scene_id="s11",
+        chapter_title="第十九回",
+        excerpt="浴池",
+        character_ids=["c_lin", "c_gao"],
+        visual_prompt="Medium shot, bathhouse. Lin Niangzi bare-chested, Gao Yanenei standing behind Lin Niangzi holding her waist.",
+    )
+    p_pin, refs_pin = compile_anchored_scene_prompt(
+        scene=scene_pinyin,
+        bible=bible,
+        anchor_files={"c_lin": ["lin1.png"], "c_gao": ["gao1.png"]},
+        global_style="",
+        locked_cids={"c_lin", "c_gao"},
+    )
+    assert refs_pin == ["lin1.png", "gao1.png"]
+    assert "Lin Niangzi" not in p_pin
+    assert "Gao Yanenei" not in p_pin
+    assert "the woman (<image1>)" in p_pin
+    assert "the man (<image2>)" in p_pin
+
+    scene_tok = SceneSpec(
+        scene_id="s12",
+        chapter_title="第十九回",
+        excerpt="对话",
+        character_ids=["c_lin", "c_gao"],
+        visual_prompt="Close-up. {{c_lin}} looks at {{c_gao}}, while {{c_gao}} smiles.",
+    )
+    p_tok, _ = compile_anchored_scene_prompt(
+        scene=scene_tok,
+        bible=bible,
+        anchor_files={"c_lin": ["lin1.png"], "c_gao": ["gao1.png"]},
+        global_style="",
+        locked_cids={"c_lin", "c_gao"},
+    )
+    assert "{{c_lin}}" not in p_tok and "{{c_gao}}" not in p_tok
+    assert "the woman (<image1>)" in p_tok
+    assert "the man (<image2>)" in p_tok
 

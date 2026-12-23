@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-23T07:02:00Z",
+  "title": "Design System: Colab Studio",
+  "extensions": {
+    "colorMeta": {
+      "botanical-primary": {
+        "role": "primary",
+        "displayName": "Botanical Primary",
+        "canonical": "#3f7535",
+        "tonalRamp": ["#162b12", "#22421c", "#2e5d26", "#3f7535", "#56944a", "#78b86c", "#a7d79d", "#dff2db"]
+      },
+      "obsidian-canvas": {
+        "role": "neutral",
+        "displayName": "Obsidian Canvas",
+        "canonical": "#141414",
+        "tonalRamp": ["#080808", "#101010", "#141414", "#1f1f1f", "#383838", "#737373", "#d4d4d4", "#f6f6f6"]
+      },
+      "daylight-canvas": {
+        "role": "neutral",
+        "displayName": "Daylight Canvas",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#171717", "#262626", "#525252", "#737373", "#a3a3a3", "#d4d4d4", "#f6f6f6", "#ffffff"]
+      },
+      "severity-low": {
+        "role": "semantic",
+        "displayName": "Severity Low (Ready / Locked)",
+        "canonical": "#a6d878",
+        "tonalRamp": ["#1a3309", "#2f5e16", "#427c20", "#5b9e31", "#7ec051", "#a6d878", "#c9eaab", "#ebf7df"]
+      },
+      "severity-medium": {
+        "role": "semantic",
+        "displayName": "Severity Medium (Busy / Encoding)",
+        "canonical": "#f3c366",
+        "tonalRamp": ["#3b2003", "#633706", "#8a4f08", "#b4690e", "#d98b26", "#f3c366", "#f8dca0", "#fdf1d6"]
+      },
+      "severity-critical": {
+        "role": "semantic",
+        "displayName": "Severity Critical (Error / Stop)",
+        "canonical": "#fca5a5",
+        "tonalRamp": ["#450a0a", "#7f1d1d", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fca5a5", "#fee2e2"]
+      }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "Composer rail titles and modal headings." },
+      "title": { "displayName": "Title", "purpose": "Stage section headers and brand title." },
+      "body": { "displayName": "Body", "purpose": "Prompts, prose descriptions, and empty-state guidance." },
+      "label": { "displayName": "Label", "purpose": "Form field labels, buttons, tabs, and accordion headers." },
+      "mono": { "displayName": "Mono Telemetry", "purpose": "Tabular numeric specs, seeds, durations, and GPU status." }
+    },
+    "shadows": [
+      {
+        "name": "overlay-light",
+        "value": "0 16px 40px rgba(0, 0, 0, 0.16)",
+        "purpose": "Floating modal and lightbox elevation in light mode."
+      },
+      {
+        "name": "overlay-dark",
+        "value": "0 20px 48px rgba(0, 0, 0, 0.56)",
+        "purpose": "Floating modal and lightbox elevation in dark mode."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "150ms control state feedback and 160ms accordion chevron rotation."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "860px" },
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Submit Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single primary CTA per composer pane.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.65\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"6 4 20 12 6 20 6 4\"/></svg>生成有声视频</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid transparent; background: #3f7535; color: #ffffff; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn-primary:hover { background: #35642c; } .ds-btn-primary:focus-visible { outline: 2px solid rgba(138, 208, 126, 0.36); outline-offset: 1px; }"
+    },
+    {
+      "name": "Peer Action Button",
+      "kind": "button",
+      "refersTo": "button-action",
+      "description": "Bordered quiet action button aligned in height and box geometry with primary and text buttons.",
+      "html": "<button class=\"ds-btn-action\">下载 MP4</button>",
+      "css": ".ds-btn-action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(153, 153, 153, 0.22); background: transparent; color: #e5e5e5; font-size: 12.5px; font-weight: 500; opacity: 0.86; cursor: pointer; transition: background 150ms, border-color 150ms, opacity 150ms; } .ds-btn-action:hover { opacity: 1; background: rgba(153, 153, 153, 0.11); border-color: rgba(153, 153, 153, 0.32); } .ds-btn-action:focus-visible { outline: 2px solid rgba(138, 208, 126, 0.36); outline-offset: 1px; }"
+    },
+    {
+      "name": "Prompt Textarea Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Alpha-raised text input shifting border cleanly to botanical primary on focus.",
+      "html": "<textarea class=\"ds-input\" rows=\"3\" placeholder=\"输入动作、镜头与环境音描述...\"></textarea>",
+      "css": ".ds-input { width: 100%; background: rgba(255, 255, 255, 0.035); color: #e5e5e5; border: 1px solid rgba(153, 153, 153, 0.18); border-radius: 6px; padding: 7px 10px; font-size: 13px; line-height: 1.5; transition: border-color 150ms; } .ds-input:hover { border-color: rgba(153, 153, 153, 0.30); } .ds-input:focus { outline: none; border-color: #3f7535; }"
+    },
+    {
+      "name": "Segmented Mode Switcher",
+      "kind": "nav",
+      "description": "Recessed bg-sunken track with elevated active pill.",
+      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-btn ds-on\">文本 + 参考图</button><button class=\"ds-seg-btn\">长文拍片</button><button class=\"ds-seg-btn\">分镜批量</button></div>",
+      "css": ".ds-seg { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: 6px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(153, 153, 153, 0.10); } .ds-seg-btn { height: 27px; padding: 0 10px; border-radius: 5px; border: 1px solid transparent; background: transparent; color: #a3a3a3; font-size: 12px; font-weight: 500; cursor: pointer; } .ds-seg-btn:hover { color: #e5e5e5; } .ds-seg-btn.ds-on { background: rgba(255, 255, 255, 0.10); color: #8ad07e; border-color: rgba(153, 153, 153, 0.18); font-weight: 600; }"
+    },
+    {
+      "name": "Telemetry Spec Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Tabular monospaced metadata badge for resolution, duration, and lock status.",
+      "html": "<span class=\"ds-badge\">640×832 · 5.0s · 24fps</span>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 500; background: rgba(255, 255, 255, 0.055); color: #a3a3a3; border: 1px solid rgba(153, 153, 153, 0.10); }"
+    },
+    {
+      "name": "Single-Level Media Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Flat alpha-raised media card with dark cinema well and hairline border.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-well\">24fps Stereo MP4</div><div class=\"ds-meta\">seed 420819 · 26.4s</div></article>",
+      "css": ".ds-card { background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(153, 153, 153, 0.16); border-radius: 12px; padding: 14px; display: grid; gap: 10px; } .ds-well { height: 120px; border-radius: 10px; background: #0a0a0a; color: #9a9a9a; display: flex; align-items: center; justify-content: center; font-size: 12px; } .ds-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; font-size: 12px; color: #a3a3a3; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Devtools Screening Room",
+    "overview": "Colab Studio pairs the dense, low-noise operational rigor of `@antfu/design` developer tools with a color-neutral media screening room. Instead of tinted espresso dark themes, decorative gradients, or nested card-in-card chrome, the surface relies on neutral alpha compositing, 1px hairline dividers, and strict light/dark token parity so portrait skin tones, lighting, and 24fps video frames render without color cast.\n\nControls stay quiet until needed. Every workspace exposes one unmistakable primary action while folding ComfyUI and MiniMax-H3 engine parameters into compact progressive accordions. Numbers, durations, resolutions, seeds, and cloud GPU states align in monospaced tabular figures so operational cost and progress scan at a glance.",
+    "keyCharacteristics": [
+      "Full light and dark mode parity driven exclusively by semantic CSS custom properties with zero hard-coded component hexes.",
+      "Alpha-layered surfaces (`bg-raised` and dark-recessed `bg-sunken`) over neutral `#141414` / `#ffffff` grounds with subtle 16px dot-grid media stages.",
+      "Peer-aligned action primitives (`btn-action`, `btn-primary`, `btn-text`) sharing identical box geometry and uniform 1.65px stroke SVG icons.",
+      "Progressive disclosure via bordered accordions that keep low-level diffusion parameters accessible without crowding primary task inputs."
+    ],
+    "rules": [
+      {
+        "name": "The Token Parity Rule",
+        "body": "Never write a literal hex or RGB color inside a component rule or template string; every color resolves through a root semantic token with verified light and dark counterparts.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single Primary Rule",
+        "body": "At most one `btn-primary` filled green button may appear in any active composer context; adjacent peer actions use `btn-action` or `btn-text`.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Every numeric measurement, resolution, duration, seed, byte size, and progress counter must apply `font-mono` and `tabular-nums` so digits never jitter during live polling.",
+        "section": "typography"
+      },
+      {
+        "name": "The Dash Ban Rule",
+        "body": "Never use em-dashes (`—` or `——`) in UI labels, tooltips, or status microcopy; write short declarative clauses separated by middle dots (`·`) or colons.",
+        "section": "typography"
+      },
+      {
+        "name": "The Alpha Nesting Rule",
+        "body": "Nested in-flow containers (cards, inputs, accordions) must use translucent `bg-raised` or `bg-sunken` tokens rather than opaque `bg-base`, and may never nest a bordered card inside another bordered card.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do test every new UI state in both `html` (light) and `html.dark` (dark) modes, verifying ≥ 4.5:1 text contrast on all labels, badges, and `:hover` states.",
+      "Do wrap every technical figure (resolution, frame count, seed, duration, byte size, chapter char count) in `.num` (`font-mono` + `tabular-nums`).",
+      "Do use authored `15px` uniform `1.65px`-stroke inline `<svg class=\"ico\">` icons for actions and close/arrow controls.",
+      "Do place advanced diffusion flags (engine variant, step count, negative prompt, seed, custom LoRA) inside `<details class=\"accordion\">` drawers so primary workflows stay concise."
+    ],
+    "donts": [
+      "Don't introduce kickers/eyebrows above headings, circled step glyphs (`①`, `②`), Unicode symbol icons (`×`, `←`, `→`), or em-dashes (`—`).",
+      "Don't nest bordered cards inside bordered outer panels or combine `1px` borders with drop shadows on in-flow cards.",
+      "Don't place two green `btn-primary` buttons in the same composer rail or toolbar region.",
+      "Don't use warm brown/terracotta surfaces, decorative gradients, or >1px colored side borders (`border-left`)."
+    ]
+  }
+}

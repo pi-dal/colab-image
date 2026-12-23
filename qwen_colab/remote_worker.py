@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,10 @@ from qwen_colab.workflows import (
     DEFAULT_CLIP_NAME,
     DEFAULT_LORA_NAME,
     DEFAULT_VAE_NAME,
+    H3_REF2VA_LORA_4STEP,
+    H3_VIDEO_LORA_4STEP,
+    H3_VIDEO_LORA_8STEP,
+    H3VideoProfile,
     RuntimeProfile,
     build_anchored_workflow,
     build_t2i_workflow,
@@ -39,6 +44,94 @@ from qwen_colab.workflows import (
 CHATRLABS_QUANT_REPO = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/main"
 CHATRLABS_LORA_REPO = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1/resolve/main"
 COMFY_QWEN_REPO = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main"
+COMFY_H3_VIDEO_REPO = "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main"
+HERETIC_H3_CLIP_REPO = "https://huggingface.co/sakamakismile/Qwen3-VL-32B-Heretic-MiniMax-H3-NVFP4/resolve/main"
+
+H3_COND_CACHE_NODE_CODE = r'''
+import os
+import torch
+from comfy.nested_tensor import NestedTensor
+
+
+def _to_cpu(obj):
+    if getattr(obj, "is_nested", False) and hasattr(obj, "tensors"):
+        return {"__comfy_nested_tensor__": [_to_cpu(t) for t in obj.tensors]}
+    if torch.is_tensor(obj):
+        return obj.detach().cpu()
+    if isinstance(obj, dict):
+        return {k: _to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_cpu(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_to_cpu(v) for v in obj)
+    return obj
+
+
+def _from_cpu(obj):
+    if isinstance(obj, dict) and "__comfy_nested_tensor__" in obj:
+        return NestedTensor([_from_cpu(t) for t in obj["__comfy_nested_tensor__"]])
+    if isinstance(obj, dict):
+        return {k: _from_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_from_cpu(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_from_cpu(v) for v in obj)
+    return obj
+
+
+class SaveH3AVCondLatent:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "positive": ("CONDITIONING",),
+                "latent": ("LATENT",),
+                "cache_path": ("STRING", {"default": "/content/h3_cond_cache/item.pt"}),
+            }
+        }
+
+    RETURN_TYPES = ()
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    CATEGORY = "qwen_colab"
+
+    def save(self, positive, latent, cache_path):
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        payload = {"positive": _to_cpu(positive), "latent": _to_cpu(latent)}
+        tmp = cache_path + ".tmp"
+        torch.save(payload, tmp)
+        os.replace(tmp, cache_path)
+        return {"ui": {"saved": [cache_path]}}
+
+
+class LoadH3AVCondLatent:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "cache_path": ("STRING", {"default": "/content/h3_cond_cache/item.pt"}),
+            }
+        }
+
+    RETURN_TYPES = ("CONDITIONING", "LATENT")
+    RETURN_NAMES = ("positive", "latent")
+    FUNCTION = "load"
+    CATEGORY = "qwen_colab"
+
+    def load(self, cache_path):
+        payload = torch.load(cache_path, map_location="cpu", weights_only=False)
+        return (_from_cpu(payload["positive"]), _from_cpu(payload["latent"]))
+
+
+NODE_CLASS_MAPPINGS = {
+    "SaveH3AVCondLatent": SaveH3AVCondLatent,
+    "LoadH3AVCondLatent": LoadH3AVCondLatent,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "SaveH3AVCondLatent": "Save H3 AV Cond+Latent",
+    "LoadH3AVCondLatent": "Load H3 AV Cond+Latent",
+}
+'''
 
 DEFAULT_LLM_URL = (
     "https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/resolve/main/"
@@ -132,9 +225,10 @@ def build_model_manifest(
 
 
 def ensure_aria2() -> bool:
-    if shutil.which("aria2c"):
+    missing = [pkg for pkg, bin_name in (("aria2", "aria2c"), ("ffmpeg", "ffmpeg")) if not shutil.which(bin_name)]
+    if not missing:
         return True
-    log("Installing aria2 for multi-connection high-speed model downloads...")
+    log(f"Installing {' '.join(missing)} for high-speed downloads and video processing...")
     subprocess.run(
         ["apt-get", "update", "-qq"],
         stdout=subprocess.DEVNULL,
@@ -142,7 +236,7 @@ def ensure_aria2() -> bool:
         check=False,
     )
     subprocess.run(
-        ["apt-get", "install", "-y", "-qq", "aria2"],
+        ["apt-get", "install", "-y", "-qq", *missing],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -190,19 +284,39 @@ def download_file(url: str, dest: str) -> None:
         log(f"Downloaded {dest_path.name} ({gb:.2f} GiB in {elapsed:.1f}s, {gb * 1024 / elapsed:.0f} MiB/s)")
 
 
+def ensure_comfyui_installed(comfy_dir: str = "/content/ComfyUI") -> None:
+    """Clone ComfyUI cleanly and install non-torch requirements (reusing Colab's CUDA PyTorch)."""
+    cpath = Path(comfy_dir)
+    if (cpath / "main.py").exists():
+        return
+    if cpath.exists():
+        log(f"Cleaning incomplete ComfyUI directory at {cpath} before cloning...")
+        shutil.rmtree(cpath)
+    log("Cloning ComfyUI...")
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", comfy_dir],
+        check=True,
+    )
+    log("Installing ComfyUI Python requirements (reusing Colab CUDA PyTorch)...")
+    req_src = (cpath / "requirements.txt").read_text(encoding="utf-8")
+    filtered = [
+        line.strip()
+        for line in req_src.splitlines()
+        if line.strip()
+        and not line.strip().startswith("#")
+        and not re.match(r"^(torch|torchvision|torchaudio)([<>=~! ]|$)", line.strip())
+    ]
+    req_filtered = cpath / ".requirements_notorch.txt"
+    req_filtered.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", "-r", str(req_filtered)],
+        check=True,
+    )
+
+
 def setup_comfyui_and_image_weights(profile: RuntimeProfile, comfy_dir: str = "/content/ComfyUI") -> None:
     cpath = Path(comfy_dir)
-    if not (cpath / "main.py").exists():
-        log("Cloning ComfyUI...")
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", comfy_dir],
-            check=True,
-        )
-        log("Installing ComfyUI Python requirements (reusing Colab CUDA PyTorch)...")
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "-r", f"{comfy_dir}/requirements.txt"],
-            check=True,
-        )
+    ensure_comfyui_installed(comfy_dir)
 
     if profile.backend == "gguf":
         gguf_node_dir = cpath / "custom_nodes" / "ComfyUI-GGUF"
@@ -220,15 +334,142 @@ def setup_comfyui_and_image_weights(profile: RuntimeProfile, comfy_dir: str = "/
     manifest = build_model_manifest(profile, include_llm=False, comfy_dir=comfy_dir)
     for item in manifest:
         download_file(item["url"], item["dest"])
+    ensure_h3_cond_cache_node(comfy_dir)
     log("Stage 2 (ComfyUI + Uncensored Qwen-Image-2.1) files ready.")
+
+
+def ensure_h3_cond_cache_node(comfy_dir: str = "/content/ComfyUI") -> Path:
+    """Install the lightweight NestedTensor-safe two-phase conditioning cache node into ComfyUI."""
+    node_dir = Path(comfy_dir) / "custom_nodes" / "h3_av_cond_cache"
+    node_dir.mkdir(parents=True, exist_ok=True)
+    init_file = node_dir / "__init__.py"
+    if not init_file.is_file() or init_file.read_text(encoding="utf-8", errors="ignore") != H3_COND_CACHE_NODE_CODE:
+        init_file.write_text(H3_COND_CACHE_NODE_CODE, encoding="utf-8")
+    return init_file
+
+
+H3_MOTION_CONTEXT_REPO = "https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context.git"
+
+
+def ensure_h3_motion_context_installed(comfy_dir: str = "/content/ComfyUI") -> Path:
+    """Install NikoDemon80/ComfyUI-H3-Motion-Context for latent-level AV clip chaining."""
+    node_dir = Path(comfy_dir) / "custom_nodes" / "ComfyUI-H3-Motion-Context"
+    if (node_dir / "__init__.py").is_file():
+        return node_dir
+    if node_dir.exists():
+        shutil.rmtree(node_dir)
+    node_dir.parent.mkdir(parents=True, exist_ok=True)
+    log("Cloning NikoDemon80/ComfyUI-H3-Motion-Context for seamless AV latent chaining...")
+    subprocess.run(
+        ["git", "clone", "--depth", "1", H3_MOTION_CONTEXT_REPO, str(node_dir)],
+        check=True,
+    )
+    return node_dir
+
+
+def build_h3_video_model_manifest(
+    h3_profile: H3VideoProfile,
+    *,
+    comfy_dir: str = "/content/ComfyUI",
+    steps: int = 8,
+) -> list[dict[str, str]]:
+    items = [
+        {
+            "stage": "h3_video",
+            "name": h3_profile.unet_filename,
+            "url": f"{COMFY_H3_VIDEO_REPO}/diffusion_models/{h3_profile.unet_filename}",
+            "dest": f"{comfy_dir}/models/diffusion_models/{h3_profile.unet_filename}",
+        },
+        {
+            "stage": "h3_video",
+            "name": h3_profile.clip_filename,
+            "url": f"{HERETIC_H3_CLIP_REPO}/{h3_profile.clip_filename}",
+            "dest": f"{comfy_dir}/models/text_encoders/{h3_profile.clip_filename}",
+        },
+        {
+            "stage": "h3_video",
+            "name": h3_profile.vae_encode_filename,
+            "url": f"{COMFY_H3_VIDEO_REPO}/vae/{h3_profile.vae_encode_filename}",
+            "dest": f"{comfy_dir}/models/vae/{h3_profile.vae_encode_filename}",
+        },
+        {
+            "stage": "h3_video",
+            "name": h3_profile.vae_decode_filename,
+            "url": f"{COMFY_H3_VIDEO_REPO}/vae/{h3_profile.vae_decode_filename}",
+            "dest": f"{comfy_dir}/models/vae/{h3_profile.vae_decode_filename}",
+        },
+        {
+            "stage": "h3_video",
+            "name": h3_profile.vae_audio_filename,
+            "url": f"{COMFY_H3_VIDEO_REPO}/vae/{h3_profile.vae_audio_filename}",
+            "dest": f"{comfy_dir}/models/vae/{h3_profile.vae_audio_filename}",
+        },
+    ]
+    if h3_profile.variant == "ref2va":
+        if steps == 4:
+            items.append(
+                {
+                    "stage": "h3_video",
+                    "name": H3_REF2VA_LORA_4STEP,
+                    "url": f"{COMFY_H3_VIDEO_REPO}/loras/{H3_REF2VA_LORA_4STEP}",
+                    "dest": f"{comfy_dir}/models/loras/{H3_REF2VA_LORA_4STEP}",
+                }
+            )
+    else:
+        if steps == 4:
+            items.append(
+                {
+                    "stage": "h3_video",
+                    "name": H3_VIDEO_LORA_4STEP,
+                    "url": f"{COMFY_H3_VIDEO_REPO}/loras/{H3_VIDEO_LORA_4STEP}",
+                    "dest": f"{comfy_dir}/models/loras/{H3_VIDEO_LORA_4STEP}",
+                }
+            )
+        elif steps == 8:
+            items.append(
+                {
+                    "stage": "h3_video",
+                    "name": H3_VIDEO_LORA_8STEP,
+                    "url": f"{COMFY_H3_VIDEO_REPO}/loras/{H3_VIDEO_LORA_8STEP}",
+                    "dest": f"{comfy_dir}/models/loras/{H3_VIDEO_LORA_8STEP}",
+                }
+            )
+    return items
+
+
+def setup_h3_video_weights(
+    h3_profile: H3VideoProfile,
+    *,
+    comfy_dir: str = "/content/ComfyUI",
+    steps: int = 8,
+    on_progress: Any | None = None,
+) -> None:
+    ensure_aria2()
+    ensure_h3_cond_cache_node(comfy_dir)
+    manifest = build_h3_video_model_manifest(h3_profile, comfy_dir=comfy_dir, steps=steps)
+    total = len(manifest)
+    for idx, item in enumerate(manifest, start=1):
+        if on_progress is not None:
+            on_progress(idx - 1, total, item["name"])
+        download_file(item["url"], item["dest"])
+    if on_progress is not None:
+        on_progress(total, total, "done")
+    log("MiniMax-H3 Audio-Video weights ready.")
 
 
 def needs_cudart_bundle(ldd_outputs: list[str]) -> bool:
     return any("not found" in out for out in ldd_outputs)
 
 
-def build_llama_server_args(server_bin: str, llm_path: str, port: int, *, vram_mb: int) -> list[str]:
-    ctx_size = "8192" if vram_mb < 20000 else "16384"
+def build_llama_server_args(
+    server_bin: str,
+    llm_path: str,
+    port: int,
+    *,
+    vram_mb: int,
+    ctx_size: int | None = None,
+) -> list[str]:
+    eff_ctx = str(int(ctx_size)) if (ctx_size is not None and int(ctx_size) > 0) else ("8192" if vram_mb < 20000 else "16384")
     return [
         server_bin,
         "-m",
@@ -242,7 +483,7 @@ def build_llama_server_args(server_bin: str, llm_path: str, port: int, *, vram_m
         "-np",
         "1",
         "-c",
-        ctx_size,
+        eff_ctx,
         "-fa",
         "off",
         "-b",
@@ -428,6 +669,85 @@ def run_stage1_director_llm(
             log(f"Removed temporary {llm_filename} to reclaim Colab disk space.")
 
 
+def detect_comfy_acceleration_flags(base_flags: list[str]) -> list[str]:
+    """Append verified Ampere+ (sm_80+) ComfyUI speedup flags (SageAttention + cuBLAS/autotune).
+
+    Skips T4/older GPUs (`--force-fp16` or sm < 8.0) and stays safely no-op when torch/CUDA
+    or sageattention is unavailable (e.g., local unit tests).
+    """
+    flags = list(base_flags)
+    if "--force-fp16" in flags or os.environ.get("QWEN_DISABLE_FAST_FLAGS") == "1":
+        return flags
+    try:
+        import torch  # type: ignore
+
+        if not torch.cuda.is_available():
+            return flags
+        major, _minor = torch.cuda.get_device_capability(0)
+        if major < 8:
+            return flags
+    except Exception:
+        return flags
+
+    # Keep lossless PyTorch BF16 FlashAttention-2 by default for peak cinema skin/cloth sharpness;
+    # allow explicit opt-in to INT8 SageAttention via QWEN_USE_SAGE_ATTN=1 when max speed is preferred.
+    if os.environ.get("QWEN_USE_SAGE_ATTN") == "1" and "--use-sage-attention" not in flags:
+        try:
+            import sageattention  # type: ignore  # noqa: F401
+
+            flags.append("--use-sage-attention")
+        except Exception:
+            pass
+
+    if "--fast" not in flags:
+        flags.extend(["--fast", "cublas_ops", "autotune"])
+    return flags
+
+
+def cleanup_superseded_motion_latents(
+    comfy_dir: Path | str,
+    mc_dir: str,
+    *,
+    prev_clip_index: int = 0,
+    is_last_clip: bool = False,
+) -> int:
+    """Rolling GC for ComfyUI-H3-Motion-Context `.safetensors` latents to prevent disk fill-up
+    during long multi-hundred-clip runs.
+
+    Deletes the just-consumed `prev_clip_index` latent immediately after the current clip finishes,
+    and removes the entire chain directory once `is_last_clip` completes.
+    """
+    clean_dir = (mc_dir or "").strip().strip("/")
+    if not clean_dir:
+        return 0
+    chain_root = Path(comfy_dir) / "output" / clean_dir
+    if not chain_root.is_dir():
+        return 0
+    removed = 0
+    if is_last_clip:
+        for fp in list(chain_root.rglob("*")):
+            if fp.is_file():
+                try:
+                    fp.unlink(missing_ok=True)
+                    removed += 1
+                except Exception:
+                    pass
+        try:
+            shutil.rmtree(chain_root, ignore_errors=True)
+        except Exception:
+            pass
+        return removed
+    if prev_clip_index > 0:
+        for fp in list(chain_root.glob(f"*{int(prev_clip_index):05d}*")):
+            if fp.is_file():
+                try:
+                    fp.unlink(missing_ok=True)
+                    removed += 1
+                except Exception:
+                    pass
+    return removed
+
+
 class ComfyLocalClient:
     def __init__(self, comfy_dir: str = "/content/ComfyUI", port: int = 8188) -> None:
         self.comfy_dir = Path(comfy_dir)
@@ -445,9 +765,11 @@ class ComfyLocalClient:
 
     def boot(self, flags: list[str]) -> None:
         if self.alive():
-            log("ComfyUI already running on 127.0.0.1:8188.")
+            log(f"ComfyUI already running on 127.0.0.1:{self.port}.")
             return
-        log_path = self.comfy_dir.parent / "comfyui.log"
+        eff_flags = detect_comfy_acceleration_flags(flags)
+        log_name = "comfyui.log" if self.port == 8188 else f"comfyui_{self.port}.log"
+        log_path = self.comfy_dir.parent / log_name
         self.log_handle = open(log_path, "w")
         cmd = [
             sys.executable,
@@ -456,7 +778,7 @@ class ComfyLocalClient:
             "127.0.0.1",
             "--port",
             str(self.port),
-            *flags,
+            *eff_flags,
         ]
         log(f"Booting headless ComfyUI: {' '.join(cmd)}")
         self.proc = subprocess.Popen(
@@ -481,6 +803,114 @@ class ComfyLocalClient:
         missing = [n for n in required if n not in info]
         if missing:
             raise RuntimeError(f"ComfyUI missing required Qwen-Image-2.1 nodes: {missing}")
+
+    def has_node(self, node_name: str) -> bool:
+        try:
+            with urllib.request.urlopen(f"{self.base_url}/object_info/{node_name}", timeout=10) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                return node_name in data
+        except Exception:
+            return False
+
+    def free_models(self) -> None:
+        req = urllib.request.Request(
+            f"{self.base_url}/free",
+            data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+        time.sleep(1.2)
+
+    def run_workflow(
+        self,
+        workflow: dict[str, Any],
+        dest_path: Path | None = None,
+        timeout_s: int = 900,
+        *,
+        on_tick: Any | None = None,
+        cancel_check: Any | None = None,
+    ) -> float:
+        """Submit any ComfyUI workflow (encode-only when dest_path is None, or video/image output)."""
+        t0 = time.time()
+        req = urllib.request.Request(
+            f"{self.base_url}/prompt",
+            data=json.dumps({"prompt": workflow}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                resp = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"ComfyUI rejected workflow ({err.code}): {detail}") from err
+
+        prompt_id = resp["prompt_id"]
+        while time.time() - t0 < timeout_s:
+            if cancel_check is not None:
+                cancel_check()
+            with urllib.request.urlopen(f"{self.base_url}/history/{prompt_id}", timeout=15) as r:
+                hist = json.loads(r.read().decode("utf-8"))
+            if prompt_id in hist:
+                entry = hist[prompt_id]
+                status = entry.get("status", {})
+                if status.get("status_str") == "error":
+                    raise RuntimeError(f"ComfyUI execution error: {json.dumps(status, ensure_ascii=False)}")
+                if dest_path is None:
+                    return time.time() - t0
+                # Scan all output buckets (images, videos, gifs, audio, etc.) for saved file matching expected suffix
+                wanted_ext = dest_path.suffix.lower()
+                if dest_path.name.endswith(".tmp.mp4"):
+                    wanted_ext = ".mp4"
+                matched_src: Path | None = None
+                fallback_src: Path | None = None
+                for node_out in (entry.get("outputs") or {}).values():
+                    for bucket_name, val in (node_out or {}).items():
+                        if not isinstance(val, list):
+                            continue
+                        for item in val:
+                            if isinstance(item, dict) and item.get("filename"):
+                                subfolder = item.get("subfolder", "")
+                                fname = item["filename"]
+                                src = self.comfy_dir / "output" / subfolder / fname if subfolder else self.comfy_dir / "output" / fname
+                                if not src.is_file():
+                                    continue
+                                f_ext = src.suffix.lower()
+                                # Never mistake saved latent/checkpoint tensors for media outputs!
+                                if f_ext in (".safetensors", ".pt", ".ckpt", ".bin", ".json"):
+                                    continue
+                                if wanted_ext and f_ext == wanted_ext:
+                                    matched_src = src
+                                    break
+                                if fallback_src is None and bucket_name != "latents":
+                                    fallback_src = src
+                        if matched_src is not None:
+                            break
+                    if matched_src is not None:
+                        break
+                chosen = matched_src or fallback_src
+                if chosen is not None:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(chosen, dest_path)
+                    return time.time() - t0
+                # Fallback for video nodes that don't echo filename under standard buckets
+                if dest_path.suffix.lower() in (".mp4", ".webm", ".mkv"):
+                    cand = sorted(
+                        (self.comfy_dir / "output").rglob(f"*{dest_path.suffix.lower()}"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if cand and cand[0].stat().st_mtime >= t0 - 2.0:
+                        dest_path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(cand[0], dest_path)
+                        return time.time() - t0
+                raise RuntimeError(f"ComfyUI workflow completed without producing expected output {dest_path.name}")
+            if on_tick is not None:
+                on_tick(time.time() - t0)
+            time.sleep(1.0)
+        raise TimeoutError(f"Timed out waiting for ComfyUI prompt {prompt_id}")
 
     def render_to_path(
         self,
