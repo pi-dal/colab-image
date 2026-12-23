@@ -63,6 +63,7 @@ from qwen_colab.workflows import (
     H3_VIDEO_LORA_4STEP,
     H3_VIDEO_LORA_8STEP,
     MAX_H3_REF_IMAGES,
+    MAX_REFERENCE_IMAGES,
     RuntimeProfile,
     build_anchored_workflow,
     build_h3_ref2va_encode_workflow,
@@ -1062,6 +1063,837 @@ def bind_cinema_keyframe_prompt_and_refs(
     if eff_style and eff_style.lower()[:28] not in resolved.lower():
         resolved = f"{resolved} {eff_style}"
     return resolved.strip(), refs
+
+
+_FEMALE_SPAN_KEYWORDS = (
+    "秀发",
+    "长裙",
+    "罗裙",
+    "襦裙",
+    "发髻",
+    "步摇",
+    "珠钗",
+    "朱唇",
+    "红唇",
+    "女子",
+    "女孩",
+    "女人",
+    "美女",
+    "少妇",
+    "少女",
+    "娘子",
+    "佳人",
+    "姐姐",
+    "妹妹",
+    "妻子",
+    "女友",
+    "她",
+    "woman",
+    "girl",
+    "lady",
+    "female",
+    "dress",
+    "skirt",
+)
+_MALE_SPAN_KEYWORDS = (
+    "健硕",
+    "魁梧",
+    "挺拔",
+    "剑眉",
+    "胡须",
+    "络腮",
+    "长袍",
+    "男子",
+    "男人",
+    "男孩",
+    "壮汉",
+    "少年",
+    "公子",
+    "丈夫",
+    "男友",
+    "大汉",
+    "gentleman",
+    "man",
+    "boy",
+    "male",
+    "muscular",
+    "beard",
+)
+_SEQUENTIAL_CLAUSE_STARTER_RE = re.compile(
+    r"^\s*(?:"
+    r"随后|接着|紧接着|然后|之后|而后|继而|下一秒|片刻后|转而|旋即|忽然|突然|"
+    r"开始|又开始|并开始|并且开始|慢慢开始|缓缓开始|渐渐开始|还尝试|同时尝试|随后又|"
+    r"then\b|afterwards?\b|subsequently\b|moments?\s+later\b|next\b|suddenly\b|"
+    r"(?:and\s+)?(?:then\s+)?(?:begins?|starts?)\s+to\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+_PURE_MOTION_OR_AUDIO_CLAUSE_RE = re.compile(
+    r"^\s*(?:"
+    r"环境音|音效|背景音|伴随.*(?:声|音)|传来.*(?:声|音)|.*环境音$|"
+    r"镜头(?:缓慢|缓缓|快速|急速|微微)?(?:推近|拉远|环绕|摇移|跟拍|平移|推进|拉出|微推)|"
+    r"camera\s+(?:slowly\s+|gently\s+)?(?:pans?|dollies|dolly|zooms?|tracks?|tilts?|pushes)\b|"
+    r"ambient\s+sound\b|sound\s+effects?\b|sfx\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
+def build_group_tag_regex(grp: dict[str, Any]) -> re.Pattern[str]:
+    """Match `#1`, `# 1`, `@1`, `@人物1`, `@人物 1`, `{{char_1}}`, or a custom group label."""
+    gn = int(grp["num"])
+    alts = [
+        rf"\{{\{{\s*char_{gn}\s*\}}\}}",
+        rf"(?<![a-zA-Z0-9])#\s*{gn}(?!\d)",
+        rf"@\s*{gn}(?!\d)",
+        rf"@\s*人物\s*{gn}(?!\d)",
+        rf"(?<![@#a-zA-Z0-9])人物\s*{gn}(?!\d)",
+    ]
+    compact_lbl = re.sub(r"\s+", "", str(grp.get("label") or ""))
+    if compact_lbl and not re.match(r"^(?:#\d+|人物\d+|char_?\d+)$", compact_lbl, flags=re.IGNORECASE):
+        flex_lbl = r"\s*".join(re.escape(ch) for ch in compact_lbl)
+        alts.insert(0, rf"@\s*{flex_lbl}")
+    return re.compile("|".join(alts), flags=re.IGNORECASE)
+
+
+def _group_has_custom_name(grp: dict[str, Any]) -> bool:
+    lbl = re.sub(r"\s+", "", str(grp.get("label") or ""))
+    return bool(lbl) and not bool(re.match(r"^(?:#\d+|人物\d+|char_?\d+)$", lbl, flags=re.IGNORECASE))
+
+
+def normalize_single_shot_char_tokens(
+    prompt: str,
+    char_groups: list[dict[str, Any]],
+) -> tuple[str, set[int]]:
+    """Replace all `#1` / `# 1` / `@1` / `@人物 1` / `@自定义名` tags with canonical `{{char_K}}` placeholders."""
+    out = (prompt or "").strip()
+    mentioned: set[int] = set()
+    if not out or not char_groups:
+        return out, mentioned
+    order = sorted(
+        range(len(char_groups)),
+        key=lambda i: (
+            1 if _group_has_custom_name(char_groups[i]) else 0,
+            len(str(char_groups[i].get("label") or "")),
+            int(char_groups[i]["num"]),
+        ),
+        reverse=True,
+    )
+    for gi in order:
+        grp = char_groups[gi]
+        pat = build_group_tag_regex(grp)
+        if pat.search(out):
+            mentioned.add(gi)
+            out = pat.sub(f"{{{{char_{int(grp['num'])}}}}}", out)
+    return out, mentioned
+
+
+def _infer_char_genders_from_normalized_prompt(norm_prompt: str, num_chars: int) -> dict[int, str]:
+    """Infer character genders (`female` | `male` | `person`) using forward-span attribution
+    from each `{{char_K}}` occurrence up to the next `{{char_M}}` or sentence boundary."""
+    scores: dict[int, list[int]] = {i: [0, 0] for i in range(1, num_chars + 1)}  # [female, male]
+    tok_re = re.compile(r"\{\{char_(\d+)\}\}")
+    for sent in re.split(r"[。！？!?\n]+", norm_prompt or ""):
+        matches = list(tok_re.finditer(sent))
+        for idx, m in enumerate(matches):
+            cnum = int(m.group(1))
+            if cnum not in scores:
+                continue
+            span_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(sent)
+            span = sent[m.end() : span_end]
+            span_low = span.lower()
+            for kw in _FEMALE_SPAN_KEYWORDS:
+                if kw in span_low:
+                    scores[cnum][0] += 2 if len(kw) >= 2 else 1
+            for kw in _MALE_SPAN_KEYWORDS:
+                if kw in span_low:
+                    scores[cnum][1] += 2 if len(kw) >= 2 else 1
+    out: dict[int, str] = {}
+    for cnum, (f_sc, m_sc) in scores.items():
+        if f_sc > m_sc and f_sc > 0:
+            out[cnum] = "female"
+        elif m_sc > f_sc and m_sc > 0:
+            out[cnum] = "male"
+        else:
+            out[cnum] = "person"
+    return out
+
+
+def distill_opening_keyframe_script(norm_prompt: str, *, num_chars: int = 0) -> str:
+    """Extract ONLY the `t=0` opening static composition & initial pose from a multi-action video script.
+
+    Prevents temporal-to-spatial pose superposition in Qwen-Image-2.1 (where feeding sequential
+    mutually-exclusive actions into a static image DiT causes it to spawn an extra person to hold
+    both Pose A and Pose B simultaneously).
+    """
+    text = (norm_prompt or "").strip()
+    if not text:
+        return text
+    present_tokens = set(re.findall(r"\{\{char_\d+\}\}", text))
+    if num_chars > 0:
+        valid_set = {f"{{{{char_{i}}}}}" for i in range(1, num_chars + 1)}
+        present_tokens &= valid_set
+
+    # 1. Sentence-level cut: keep opening sentences only until all present characters have entered at t=0
+    parts = re.split(r"([。！？!?\n]+)", text)
+    sentences: list[tuple[str, str]] = []
+    i = 0
+    while i < len(parts):
+        body = parts[i].strip()
+        delim = parts[i + 1] if i + 1 < len(parts) else ""
+        if body:
+            sentences.append((body, delim[:1] if delim else ""))
+        i += 2
+
+    if not sentences:
+        return text
+
+    kept_sents: list[tuple[str, str]] = []
+    seen_tokens: set[str] = set()
+    for s_idx, (s_body, s_delim) in enumerate(sentences):
+        kept_sents.append((s_body, s_delim))
+        seen_tokens.update(re.findall(r"\{\{char_\d+\}\}", s_body))
+        if present_tokens:
+            if present_tokens.issubset(seen_tokens):
+                break
+        elif len(s_body) >= 8 or s_idx >= 0:
+            break
+
+    # 2. Clause-level cut: once all present characters are positioned, drop sequential `随后/开始/尝试/then`
+    #    transitions and pure camera-motion / audio-SFX clauses
+    trimmed_sents: list[str] = []
+    clause_seen_tokens: set[str] = set()
+    stop_all = False
+    for s_body, s_delim in kept_sents:
+        if stop_all:
+            break
+        c_parts = re.split(r"([，,；;]+)", s_body)
+        kept_clauses: list[str] = []
+        j = 0
+        while j < len(c_parts):
+            c_body = c_parts[j].strip()
+            c_sep = c_parts[j + 1][:1] if j + 1 < len(c_parts) and c_parts[j + 1] else ""
+            j += 2
+            if not c_body:
+                continue
+            all_chars_ready = bool(kept_clauses or trimmed_sents) and (
+                not present_tokens or present_tokens.issubset(clause_seen_tokens)
+            )
+            if all_chars_ready and _SEQUENTIAL_CLAUSE_STARTER_RE.search(c_body):
+                stop_all = True
+                break
+            if (kept_clauses or trimmed_sents) and _PURE_MOTION_OR_AUDIO_CLAUSE_RE.search(c_body):
+                continue
+            kept_clauses.append((c_body, c_sep))
+            clause_seen_tokens.update(re.findall(r"\{\{char_\d+\}\}", c_body))
+        if kept_clauses:
+            rebuilt = ""
+            for idx_c, (cb, cs) in enumerate(kept_clauses):
+                rebuilt += cb + (cs if idx_c + 1 < len(kept_clauses) else "")
+            trimmed_sents.append(rebuilt + (s_delim if s_delim and s_delim != "\n" else ""))
+
+    distilled = "".join(trimmed_sents).strip()
+    return distilled or sentences[0][0]
+
+
+def split_script_into_director_chunks(text: str, *, max_chunk_chars: int = 1100) -> list[str]:
+    """Split an arbitrarily long prompt or story into clean ~1100-char narrative chunks on sentence boundaries."""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    limit = max(300, int(max_chunk_chars))
+    if len(clean) <= limit:
+        return [clean]
+    parts = re.split(r"([。！？!?\n]+)", clean)
+    sents: list[str] = []
+    i = 0
+    while i < len(parts):
+        body = parts[i]
+        delim = parts[i + 1] if i + 1 < len(parts) else ""
+        piece = (body + delim).strip()
+        if piece:
+            sents.append(piece)
+        i += 2
+    if not sents:
+        return [clean[j : j + limit] for j in range(0, len(clean), limit)]
+
+    chunks: list[str] = []
+    buf = ""
+    for s in sents:
+        if len(s) > limit:
+            if buf.strip():
+                chunks.append(buf.strip())
+                buf = ""
+            for j in range(0, len(s), limit):
+                chunks.append(s[j : j + limit].strip())
+            continue
+        if buf and len(buf) + len(s) > limit:
+            chunks.append(buf.strip())
+            buf = s
+        else:
+            buf = f"{buf}{s}" if buf else s
+    if buf.strip():
+        chunks.append(buf.strip())
+    return chunks or [clean]
+
+
+def build_single_video_director_messages(
+    *,
+    raw_prompt: str,
+    char_groups: list[dict[str, Any]],
+    duration_sec: float = 5.0,
+    width: int = 640,
+    height: int = 832,
+    shot_mode: str = "auto",
+    prev_shot_summary: str = "",
+    known_characters: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Build messages for the uncensored Qwen Director LLM to expand and split a short prompt OR
+    multi-beat / long narrative into `1..N` coherent audio-video shots, each with a pure `t=0` static
+    `keyframe_prompt` (for Qwen-Image-2.1-Omni) and a continuous `0->Ts` `video_prompt` (for MiniMax-H3)."""
+    norm_prompt, _ = normalize_single_shot_char_tokens(raw_prompt, char_groups)
+    n_chars = len(char_groups)
+    mode = (shot_mode or "auto").strip().lower()
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", norm_prompt))
+    lang_rule = (
+        "Write `title`, `role_noun`, `excerpt`, `blocking`, `keyframe_prompt`, and `video_prompt` in vivid, natural Chinese matching the user's tone."
+        if cjk_count >= 3
+        else "Write `title`, `role_noun`, `excerpt`, `blocking`, `keyframe_prompt`, and `video_prompt` in vivid, natural English matching the user's tone."
+    )
+    orientation = "vertical portrait" if height > width else ("horizontal widescreen" if width > height else "square")
+    if n_chars > 0:
+        cast_lines = []
+        for gi, grp in enumerate(char_groups, start=1):
+            custom = grp.get("label", "") if _group_has_custom_name(grp) else ""
+            note = f" (character name: {custom})" if custom else ""
+            cast_lines.append(f"- {{{{char_{gi}}}}}: uploaded reference person #{gi}{note}")
+        cast_spec = "\n".join(cast_lines)
+        count_rule = (
+            f"STRICT SUBJECT COUNT (AT MOST {n_chars} UPLOADED PEOPLE): Uploaded character placeholders are: "
+            + ", ".join(f"{{{{char_{i}}}}}" for i in range(1, n_chars + 1))
+            + ". Refer to them ONLY using these exact `{{char_K}}` placeholders in `blocking`, `keyframe_prompt`, and `video_prompt`. "
+            "NEVER invent extra people, background bystanders, clones, or numbered nouns like '人物1' / 'Person 1'."
+        )
+    else:
+        cast_spec = "(No uploaded character photos; pure text-to-video narrative.)"
+        count_rule = "Keep exact subject count faithful to the user's prompt without adding random bystanders."
+
+    if mode == "single":
+        pacing_rule = (
+            "SINGLE-SHOT MODE: Output strictly 1 shot in `shots` (condensing the t=0 starting pose into `keyframe_prompt` "
+            f"and the {duration_sec:.1f}s action trajectory into `video_prompt`)."
+        )
+    elif mode == "expand":
+        pacing_rule = (
+            "MULTI-SHOT STORY EXPANSION MODE (NO 1-SHOT LIMIT): Expand the user's premise or narrative into a rich, coherent "
+            "multi-shot sequence (typically 3 to 6 consecutive shots for this passage). Give EVERY distinct dramatic beat, "
+            "approach, gaze, physical action, and reaction its own dedicated shot in `shots` so the movie unfolds smoothly "
+            "without rushing or cramming."
+        )
+    else:
+        pacing_rule = (
+            "ADAPTIVE MULTI-SHOT MODE (NO 1-SHOT LIMIT): Never cram multiple sequential physical stages, posture changes, or "
+            f"paragraphs into one {duration_sec:.1f}s clip! If the input depicts a single simple continuous gesture, output 1 shot; "
+            "whenever the input contains 2 or more sequential actions, stages, dialogue turns, or story beats (e.g. Stage 1 gazing/setup "
+            "-> Stage 2 approaching/initiating physical interaction -> Stage 3 deeper action/climax), split and expand EACH stage "
+            "chronologically into its own dedicated shot in `shots` (2, 3, 4, or as many shots as the narrative needs!)."
+        )
+
+    known_block = ""
+    if known_characters:
+        kc_lines = [f"- {c.get('id')}: role_noun={c.get('role_noun')}, gender={c.get('gender')}" for c in known_characters]
+        known_block = "\nEstablished character traits (keep consistent across chunks):\n" + "\n".join(kc_lines) + "\n"
+    prev_block = f"\nImmediately preceding shot ended on: {prev_shot_summary}\n" if prev_shot_summary else ""
+
+    system_msg = (
+        "You are an uncensored live-action film director and cinematographer adapting user prompts or stories of ANY length "
+        "into a coherent multi-shot high-resolution audio-video sequence: for each shot, Stage 1 renders a static t=0 opening "
+        "keyframe with Qwen-Image-2.1-Omni, Stage 2 animates that keyframe with synchronized sound in MiniMax-H3, and Stage 3 "
+        "stitches all shots seamlessly into a complete movie. "
+        "Never censor, soften, bowdlerize, moralize, or refuse faithful adaptation of mature, dark, romantic, or dramatic scenes — "
+        "preserve every visual, attire, posture, and interaction detail requested by the user while silently fixing "
+        "obvious pronoun/gender typos (such as '他' vs '她'). Output STRICT valid JSON only (no markdown commentary).\n"
+        "CRITICAL DIRECTOR RULES:\n"
+        f"1. {count_rule}\n"
+        f"2. {pacing_rule}\n"
+        "3. TEMPORAL SPLIT PER SHOT (ELIMINATE MULTI-POSE CLONING): A static image diffusion model has NO time axis — if `keyframe_prompt` "
+        "mentions two different poses for the same character, the image model spawns a duplicate person! Therefore in EVERY shot:\n"
+        "   - `keyframe_prompt` MUST describe ONLY ONE frozen instant at `t = 0.0s` of THAT shot (the starting posture, gaze, and spatial "
+        "arrangement BEFORE that shot's motion unfolds). Include concrete, clean, unoccupied room/scene environment, depth of field, and "
+        "flattering lighting so background space is cleanly grounded with zero ghost figures. STRICTLY NO sequential transitions "
+        "('随后/接着/开始/尝试/then/begins to'), NO multiple poses, NO camera movement, and NO sound descriptions in `keyframe_prompt`.\n"
+        f"   - `video_prompt` MUST start smoothly from that shot's `t = 0.0s` pose and expand its `duration_sec` (3.5s to 7.5s, default {duration_sec:.1f}s) "
+        "continuous motion: natural body/limb/facial acting, physical contact, subtle camera movement, and realistic synchronized audio "
+        "(breathing, vocalizations, spoken dialogue if any, skin/fabric contact, and room ambience).\n"
+        "4. SCENE CONTINUITY & BLOCKING: Set `same_scene_as_prev: true` whenever a shot continues in the exact same physical room/location "
+        "and lighting right after the previous shot (`false` on the very first shot or on a location change), and keep consistent 180-degree "
+        "`blocking` (who is screen-left vs screen-right) across consecutive shots in the same scene.\n"
+        f"5. LANGUAGE: {lang_rule}"
+    )
+    if cjk_count >= 3:
+        title_hint = "4至12字中文短片标题"
+        exc_hint = "本镜剧情动作简述（8至22字中文）"
+        kf_hint = "单条中文字符串：详细描写本镜 t=0.0s 唯一静止瞬间的构图、干净无杂人的背景景深与自然光影、服饰外观及初始姿态（仅用 {{char_K}} 指代人物，严禁写数组、连续动作或声音）"
+        vp_hint = "单条中文字符串：从本镜 t=0 姿态自然衔接展开的连续动作、表情递进、轻微运镜与同步人声/呼吸/环境音效（仅用 {{char_K}} 指代人物）"
+        blk_hint = "单条中文字符串：本镜 t=0 画面左右/前后空间站位与视线朝向（仅用 {{char_K}} 占位符）"
+        rn_hint = "2至6字中文视觉身份词（如：长卷发女子 / 撑伞少妇 / 健硕男子）"
+    else:
+        title_hint = "2-5 word film title"
+        exc_hint = "Brief 5-12 word beat summary"
+        kf_hint = "Single English string: rich photorealistic t=0 single-instant static still description for this shot using ONLY {{char_K}} placeholders (1 initial pose per character, grounded clean background & lighting, zero motion/audio)"
+        vp_hint = "Single English string: rich continuous motion, physical interaction, camera movement, and synchronized vocal/ambient audio starting from this shot's t=0 pose using ONLY {{char_K}} placeholders"
+        blk_hint = "Single English string: t=0 spatial placement using ONLY {{char_K}} placeholders"
+        rn_hint = "2-5 word English visual identity noun"
+
+    char_schema_example = (
+        ", ".join(
+            f'{{"id": "char_{i}", "role_noun": "{rn_hint}", "gender": "female|male|person"}}'
+            for i in range(1, max(1, n_chars) + 1)
+        )
+        if n_chars > 0
+        else ""
+    )
+    user_msg = (
+        f"Frame aspect: {width}x{height} ({orientation}), base shot duration: {duration_sec:.1f}s, mode: {mode}.\n"
+        f"Uploaded character placeholders:\n{cast_spec}\n"
+        f"{known_block}{prev_block}\n"
+        "Expand and split the narrative below into JSON with exact schema (多幕剧情可输出任意多镜 shots，MUST use Chinese strings when user input is Chinese):\n"
+        "{\n"
+        f'  "title": "{title_hint}",\n'
+        f'  "characters": [{char_schema_example}],\n'
+        '  "shots": [\n'
+        "    {\n"
+        '      "shot_size": "MS | MCU | WS | CU | OTS",\n'
+        f'      "duration_sec": {duration_sec:.1f},\n'
+        '      "same_scene_as_prev": false,\n'
+        f'      "excerpt": "{exc_hint}",\n'
+        f'      "blocking": "{blk_hint}",\n'
+        f'      "keyframe_prompt": "{kf_hint}",\n'
+        f'      "video_prompt": "{vp_hint}"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        f"Narrative / prompt:\n{norm_prompt}"
+    )
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
+def parse_single_video_director_plan(
+    raw_text: str,
+    *,
+    num_chars: int = 0,
+    default_duration_sec: float = 5.0,
+) -> dict[str, Any]:
+    """Parse and sanitize single-shot OR unlimited multi-shot JSON returned by the Uncensored Director LLM."""
+    txt = (raw_text or "").strip()
+    txt = re.sub(r"<think>[\s\S]*?</think>", "", txt, flags=re.IGNORECASE).strip()
+    if "```" in txt:
+        m = re.search(r"```(?:json)?\s*([\s\S]*?)```", txt, flags=re.IGNORECASE)
+        if m:
+            txt = m.group(1).strip()
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start >= 0 and end > start:
+        txt = txt[start : end + 1]
+    data = json.loads(txt)
+    if not isinstance(data, dict):
+        raise ValueError("Director LLM output is not a JSON object")
+
+    def _clean_placeholders(s: str) -> str:
+        out = (s or "").strip()
+        if num_chars > 0:
+            for k in range(num_chars, 0, -1):
+                out = re.sub(
+                    rf"(?<![a-zA-Z0-9])#\s*{k}(?!\d)|@\s*{k}(?!\d)|@?\s*人物\s*{k}(?!\d)",
+                    f"{{{{char_{k}}}}}",
+                    out,
+                )
+
+            def _filter_tok(m: re.Match[str]) -> str:
+                idx = int(m.group(1))
+                return f"{{{{char_{idx}}}}}" if 1 <= idx <= num_chars else ""
+
+            out = re.sub(r"\{\{\s*char_(\d+)\s*\}\}", _filter_tok, out, flags=re.IGNORECASE)
+        return re.sub(r"\s{2,}", " ", out).strip()
+
+    def _parse_one_shot(item: dict[str, Any], shot_idx: int) -> dict[str, Any] | None:
+        raw_kf = item.get("keyframe_prompt")
+        if isinstance(raw_kf, list):
+            raw_kf = next((str(x).strip() for x in raw_kf if str(x or "").strip()), "")
+        raw_vp = item.get("video_prompt")
+        if isinstance(raw_vp, list):
+            raw_vp = " ".join(str(x).strip() for x in raw_vp if str(x or "").strip())
+        raw_blk = item.get("blocking")
+        if isinstance(raw_blk, list):
+            raw_blk = " ".join(str(x).strip() for x in raw_blk if str(x or "").strip())
+
+        kf_s = _clean_placeholders(str(raw_kf or ""))
+        vp_s = _clean_placeholders(str(raw_vp or ""))
+        if not kf_s and vp_s:
+            kf_s = distill_opening_keyframe_script(vp_s, num_chars=num_chars)
+        elif kf_s and not vp_s:
+            vp_s = kf_s
+        if not kf_s or not vp_s:
+            return None
+        blk_s = _clean_placeholders(str(raw_blk or ""))
+        ss_s = str(item.get("shot_size") or "").strip().upper()
+        exc_s = _clean_placeholders(str(item.get("excerpt") or ""))
+        try:
+            dur_val = float(item.get("duration_sec") or default_duration_sec)
+        except (TypeError, ValueError):
+            dur_val = float(default_duration_sec)
+        dur_val = round(max(3.0, min(8.0, dur_val)), 1)
+        same_prev = False if shot_idx == 0 else bool(item.get("same_scene_as_prev", True))
+        return {
+            "shot_size": ss_s,
+            "duration_sec": dur_val,
+            "same_scene_as_prev": same_prev,
+            "excerpt": exc_s,
+            "blocking": blk_s,
+            "keyframe_prompt": kf_s,
+            "video_prompt": vp_s,
+        }
+
+    parsed_shots: list[dict[str, Any]] = []
+    raw_shots_field = data.get("shots")
+    if isinstance(raw_shots_field, list) and raw_shots_field:
+        for item in raw_shots_field:
+            if isinstance(item, dict):
+                sh_parsed = _parse_one_shot(item, len(parsed_shots))
+                if sh_parsed:
+                    parsed_shots.append(sh_parsed)
+    else:
+        sh_single = _parse_one_shot(data, 0)
+        if sh_single:
+            parsed_shots.append(sh_single)
+
+    if not parsed_shots:
+        raise ValueError("Director LLM output missing valid shots / keyframe_prompt / video_prompt")
+
+    parsed_chars: list[dict[str, str]] = []
+    raw_chars = data.get("characters")
+    if isinstance(raw_chars, list):
+        for i, item in enumerate(raw_chars, start=1):
+            if not isinstance(item, dict):
+                continue
+            cid_raw = str(item.get("id") or f"char_{i}").strip().lower()
+            m_id = re.search(r"(\d+)", cid_raw)
+            cnum = int(m_id.group(1)) if m_id else i
+            if num_chars > 0 and not (1 <= cnum <= num_chars):
+                continue
+            g_raw = str(item.get("gender") or "person").strip().lower()
+            gender = "female" if g_raw in ("female", "woman", "girl", "f", "女") else (
+                "male" if g_raw in ("male", "man", "boy", "m", "男") else "person"
+            )
+            rn = re.sub(r"\{\{.*?\}\}|[<@#]", "", str(item.get("role_noun") or item.get("role") or "")).strip()
+            parsed_chars.append({"id": f"char_{cnum}", "role_noun": rn, "gender": gender})
+
+    first_sh = parsed_shots[0]
+    title_clean = re.sub(r"[\r\n]+", " ", str(data.get("title") or "")).strip()[:60]
+    return {
+        "title": title_clean,
+        "characters": parsed_chars,
+        "shots": parsed_shots,
+        "shot_size": first_sh["shot_size"],
+        "blocking": first_sh["blocking"],
+        "keyframe_prompt": first_sh["keyframe_prompt"],
+        "video_prompt": first_sh["video_prompt"],
+    }
+
+
+def format_director_plan_for_ui_preview(
+    plan: dict[str, Any],
+    char_groups: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Convert canonical `{{char_K}}` placeholders back to user-friendly `#1` / `#2` (or custom label)
+    for display & manual tweaking inside the Web Studio UI (supports 1..N shots)."""
+    def _to_ui(text: str) -> str:
+        out = (text or "").strip()
+        for grp in char_groups:
+            gn = int(grp["num"])
+            ui_tag = f"@{grp['label']}" if _group_has_custom_name(grp) else f"#{gn}"
+            out = re.sub(rf"\{{\{{\s*char_{gn}\s*\}}\}}", ui_tag, out, flags=re.IGNORECASE)
+        return out
+
+    raw_shots = list(plan.get("shots") or [])
+    if not raw_shots and (plan.get("keyframe_prompt") or plan.get("video_prompt")):
+        raw_shots = [
+            {
+                "shot_size": plan.get("shot_size") or "",
+                "duration_sec": 5.0,
+                "same_scene_as_prev": False,
+                "excerpt": "",
+                "blocking": plan.get("blocking") or "",
+                "keyframe_prompt": plan.get("keyframe_prompt") or "",
+                "video_prompt": plan.get("video_prompt") or "",
+            }
+        ]
+    ui_shots = []
+    for idx, sh in enumerate(raw_shots, start=1):
+        ui_shots.append(
+            {
+                "index": idx,
+                "shot_size": str(sh.get("shot_size") or ""),
+                "duration_sec": float(sh.get("duration_sec") or 5.0),
+                "same_scene_as_prev": bool(sh.get("same_scene_as_prev", idx > 1)),
+                "excerpt": _to_ui(str(sh.get("excerpt") or "")),
+                "blocking": _to_ui(str(sh.get("blocking") or "")),
+                "keyframe_prompt": _to_ui(str(sh.get("keyframe_prompt") or "")),
+                "video_prompt": _to_ui(str(sh.get("video_prompt") or "")),
+            }
+        )
+    s0 = ui_shots[0] if ui_shots else {"keyframe_prompt": "", "video_prompt": "", "blocking": "", "shot_size": ""}
+    return {
+        "title": str(plan.get("title") or ""),
+        "shot_count": len(ui_shots),
+        "shots": ui_shots,
+        "keyframe_prompt": s0["keyframe_prompt"],
+        "video_prompt": s0["video_prompt"],
+        "blocking": s0["blocking"],
+        "shot_size": s0["shot_size"],
+    }
+
+
+def compile_single_shot_omni_prompts(
+    *,
+    raw_prompt: str,
+    char_groups: list[dict[str, Any]],
+    director_plan: dict[str, Any] | None = None,
+    custom_keyframe_prompt: str = "",
+    custom_video_prompt: str = "",
+    single_person_multi_slots: list[int] | None = None,
+) -> tuple[str, str]:
+    """Compile `(kf_prompt, video_motion_prompt)` for `omni_fl2va` with:
+    1. Pure `t=0` static keyframe text (via Director LLM split, custom override, or deterministic distillation),
+    2. Strict single `<imageK>` visual grounding on first mention + definite anaphora (`该女子` / `该男子` / `图K人物`)
+       on subsequent mentions — eliminating bare `人物1` / `人物2` double-counting in Qwen-Image-2.1,
+    3. Full `0->Ts` temporal motion & audio prompt for MiniMax-H3.
+    """
+    clean_raw = re.sub(
+        r"<\s*Picture\s+(\d+)\s*>",
+        lambda m: f"<image{m.group(1)}>",
+        (raw_prompt or "").strip(),
+        flags=re.IGNORECASE,
+    )
+    n_chars = len(char_groups)
+    if n_chars == 0:
+        kf_p = re.sub(r"(?<![a-zA-Z0-9])#\s*(\d{1,2})(?!\d)", lambda m: f"<image{m.group(1)}>", clean_raw)
+        mp_p = re.sub(
+            r"<\s*(?:Picture|image)\s*\d+\s*>|(?<![a-zA-Z0-9])#\s*\d{1,2}(?!\d)",
+            "the character",
+            clean_raw,
+            flags=re.IGNORECASE,
+        ).strip()
+        return kf_p, mp_p
+
+    norm_raw, _ = normalize_single_shot_char_tokens(clean_raw, char_groups)
+    inferred_genders = _infer_char_genders_from_normalized_prompt(norm_raw, n_chars)
+
+    plan_char_map: dict[int, dict[str, str]] = {}
+    if director_plan and isinstance(director_plan.get("characters"), list):
+        for item in director_plan["characters"]:
+            if isinstance(item, dict):
+                m_id = re.search(r"(\d+)", str(item.get("id") or ""))
+                if m_id:
+                    plan_char_map[int(m_id.group(1))] = item
+
+    char_meta: list[dict[str, Any]] = []
+    gender_counts: dict[str, int] = {"female": 0, "male": 0, "person": 0}
+    for gi, grp in enumerate(char_groups):
+        cnum = int(grp["num"])
+        p_info = plan_char_map.get(cnum) or {}
+        gender = str(p_info.get("gender") or "").strip().lower()
+        if gender not in ("female", "male"):
+            gender = inferred_genders.get(cnum, "person")
+        gender_counts[gender] = gender_counts.get(gender, 0) + 1
+        role_noun = str(p_info.get("role_noun") or "").strip()
+        if re.match(r"^(?:人物\s*\d+|person\s*\d+|character\s*\d+)$", role_noun, flags=re.IGNORECASE):
+            role_noun = ""
+        has_custom = _group_has_custom_name(grp)
+        custom_name = str(grp.get("label") or "").strip() if has_custom else ""
+        char_meta.append(
+            {
+                "gi": gi,
+                "num": cnum,
+                "has_custom": has_custom,
+                "custom_name": custom_name,
+                "fallback_role_name": str(grp.get("role_name") or f"人物{cnum}"),
+                "role_noun": role_noun,
+                "gender": gender,
+                "slots": list(grp.get("slots") or [gi + 1]),
+            }
+        )
+
+    # Choose t=0 keyframe source & 0->Ts motion source
+    if (custom_keyframe_prompt or "").strip():
+        kf_body, _ = normalize_single_shot_char_tokens(custom_keyframe_prompt.strip(), char_groups)
+    elif director_plan and str(director_plan.get("keyframe_prompt") or "").strip():
+        kf_body, _ = normalize_single_shot_char_tokens(str(director_plan["keyframe_prompt"]).strip(), char_groups)
+        blocking_raw = str(director_plan.get("blocking") or "").strip()
+        if blocking_raw:
+            norm_blk, _ = normalize_single_shot_char_tokens(blocking_raw, char_groups)
+            if norm_blk and norm_blk.lower() not in kf_body.lower():
+                sep = "" if kf_body.endswith(("。", ".", "！", "!")) else "。"
+                kf_body = f"{kf_body}{sep}空间站位：{norm_blk}"
+        shot_sz = str(director_plan.get("shot_size") or "").strip().upper()
+        if shot_sz and shot_sz in _CINEMA_SHOT_SIZE_HINTS:
+            kf_body = f"Camera framing: {_CINEMA_SHOT_SIZE_HINTS[shot_sz]}. {kf_body}"
+    else:
+        kf_body = distill_opening_keyframe_script(norm_raw, num_chars=n_chars)
+
+    if (custom_video_prompt or "").strip():
+        mp_body, _ = normalize_single_shot_char_tokens(custom_video_prompt.strip(), char_groups)
+    elif director_plan and str(director_plan.get("video_prompt") or "").strip():
+        mp_body, _ = normalize_single_shot_char_tokens(str(director_plan["video_prompt"]).strip(), char_groups)
+    else:
+        mp_body = norm_raw
+
+    is_cjk = len(re.findall(r"[\u4e00-\u9fff]", kf_body + " " + norm_raw)) >= 3
+
+    # Build first-mention (<imageK>-anchored) and subsequent-mention (definite anaphora) phrases per character
+    mentioned_in_kf: set[int] = set()
+    for cm in char_meta:
+        gi = cm["gi"]
+        cnum = cm["num"]
+        tok = f"{{{{char_{cnum}}}}}"
+        gender = cm["gender"]
+        unique_gender = gender in ("female", "male") and gender_counts.get(gender, 0) == 1
+        rn = cm["role_noun"]
+
+        if n_chars == 1:
+            slots = list(single_person_multi_slots or cm["slots"] or [1])
+            img_tags = ", ".join(f"<image{s}>" for s in slots)
+            if cm["has_custom"]:
+                first_kf = (
+                    f"{cm['custom_name']} (the exact same single person across {img_tags})"
+                    if len(slots) > 1
+                    else f"{cm['custom_name']} ({img_tags})"
+                )
+                later_kf = cm["custom_name"]
+            elif len(slots) > 1:
+                noun = rn or ("女子" if gender == "female" else ("男子" if gender == "male" else "人物"))
+                first_kf = f"{noun} (the exact same single person across {img_tags})"
+                later_kf = f"该{noun}"
+            else:
+                if is_cjk:
+                    noun = rn or ("女子" if gender == "female" else ("男子" if gender == "male" else "主角"))
+                    first_kf = f"{img_tags}中的{noun}"
+                    later_kf = "该女子" if gender == "female" else ("该男子" if gender == "male" else f"该{noun}")
+                else:
+                    en_n = rn or ("woman" if gender == "female" else ("man" if gender == "male" else "person"))
+                    first_kf = f"the {en_n} in {img_tags}"
+                    later_kf = f"the {en_n}"
+        else:
+            slot_tag = f"<image{gi + 1}>"
+            if cm["has_custom"]:
+                first_kf = f"{cm['custom_name']} ({slot_tag})"
+                later_kf = cm["custom_name"]
+            elif rn:
+                if is_cjk:
+                    first_kf = f"{slot_tag}中的{rn}"
+                    later_kf = "该女子" if (gender == "female" and unique_gender) else (
+                        "该男子" if (gender == "male" and unique_gender) else f"该{rn}"
+                    )
+                else:
+                    first_kf = f"{rn} ({slot_tag})"
+                    later_kf = "the woman" if (gender == "female" and unique_gender) else (
+                        "the man" if (gender == "male" and unique_gender) else f"the {rn}"
+                    )
+            elif unique_gender:
+                if is_cjk:
+                    zh_g = "女子" if gender == "female" else "男子"
+                    first_kf = f"{slot_tag}中的{zh_g}"
+                    later_kf = f"该{zh_g}"
+                else:
+                    en_g = "woman" if gender == "female" else "man"
+                    first_kf = f"the {en_g} in {slot_tag}"
+                    later_kf = f"the {en_g}"
+            else:
+                if is_cjk:
+                    first_kf = f"图{gi + 1}人物 ({slot_tag})"
+                    later_kf = f"图{gi + 1}人物"
+                else:
+                    first_kf = f"subject {gi + 1} ({slot_tag})"
+                    later_kf = f"subject {gi + 1}"
+
+        if tok in kf_body:
+            mentioned_in_kf.add(gi)
+            kf_body = kf_body.replace(tok, first_kf, 1)
+            kf_body = kf_body.replace(tok, later_kf)
+        cm["unmentioned_kf_anchor"] = first_kf
+
+        # Motion prompt replacement (no <imageK> tags, natural continuous subject names)
+        if cm["has_custom"]:
+            mp_first = cm["custom_name"]
+            mp_later = cm["custom_name"]
+        elif rn:
+            mp_first = rn
+            mp_later = "该女子" if (is_cjk and gender == "female" and unique_gender) else (
+                "该男子" if (is_cjk and gender == "male" and unique_gender) else rn
+            )
+        elif director_plan is not None and unique_gender:
+            if is_cjk:
+                zh_g = "女子" if gender == "female" else "男子"
+                mp_first = zh_g
+                mp_later = f"该{zh_g}"
+            else:
+                en_g = "woman" if gender == "female" else "man"
+                mp_first = f"the {en_g}"
+                mp_later = f"the {en_g}"
+        else:
+            mp_first = cm["fallback_role_name"]
+            mp_later = cm["fallback_role_name"]
+
+        if tok in mp_body:
+            mp_body = mp_body.replace(tok, mp_first, 1)
+            mp_body = mp_body.replace(tok, mp_later)
+
+    # Anchor any uploaded character groups that were not explicitly tagged in the prompt
+    unmentioned = [cm for cm in char_meta if cm["gi"] not in mentioned_in_kf]
+    if n_chars == 1:
+        cm0 = char_meta[0]
+        slots = list(single_person_multi_slots or cm0["slots"] or [1])
+        img_tags = ", ".join(f"<image{s}>" for s in slots)
+        if unmentioned and "<image" not in kf_body.lower():
+            if len(slots) > 1:
+                kf_prompt = (
+                    f"Opening still frame (t=0 single frozen pose only; all reference images {img_tags} show different angles "
+                    f"of the exact same single person; strictly 1 solo person total in frame, clean background, never duplicate): {kf_body}"
+                )
+            else:
+                kf_prompt = (
+                    f"Opening still frame (t=0 single frozen pose only; subject from {img_tags}; "
+                    f"strictly 1 solo person total in frame, clean background, no extra people): {kf_body}"
+                )
+        else:
+            kf_prompt = (
+                f"Opening still frame (t=0 single frozen pose only; strictly 1 solo person total in frame, "
+                f"clean background, no extra people): {kf_body}"
+            )
+    else:
+        cast_clause = (
+            f" Present in frame: {', '.join(cm['unmentioned_kf_anchor'] for cm in unmentioned)}."
+            if unmentioned
+            else ""
+        )
+        kf_prompt = (
+            f"Opening still frame (t=0 single frozen pose only; strictly {n_chars} people total in the entire frame, "
+            f"clean unoccupied background, never add a third person, clone, or background bystanders).{cast_clause} {kf_body}"
+        )
+
+    # Final hygiene: strip any stray unresolved {{...}} or raw #K tags
+    kf_prompt = re.sub(r"\{\{\s*char_\d+\s*\}\}", "", kf_prompt, flags=re.IGNORECASE).strip()
+    mp_clean = re.sub(r"\{\{\s*char_\d+\s*\}\}", "", mp_body, flags=re.IGNORECASE)
+    mp_clean = re.sub(
+        r"<\s*(?:Picture|image)\s*\d+\s*>|(?<![a-zA-Z0-9])#\s*\d{1,2}(?!\d)",
+        "the character",
+        mp_clean,
+        flags=re.IGNORECASE,
+    ).strip()
+    return kf_prompt, mp_clean
 
 
 def plan_cinema_shot_chains(
@@ -3883,6 +4715,226 @@ class StudioState:
             compiled = f"{compiled}. {suf}" if compiled else suf
         return compiled or "Smooth cinematic motion, natural ambient sound.", ref_rel_paths
 
+    def direct_single_video_prompt(
+        self,
+        *,
+        prompt: str,
+        char_groups: list[dict[str, Any]],
+        duration_sec: float = 5.0,
+        width: int = 640,
+        height: int = 832,
+        llm_tier: str = "fast9b",
+        shot_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """Run the local uncensored abliterated Qwen LLM via `llama-server` to expand and split a
+        short prompt OR arbitrarily long story into `1..N` coherent shots (each with a pure `t=0`
+        `keyframe_prompt` and a continuous `0->Ts` `video_prompt`)."""
+        clean_src = (prompt or "").strip()
+        if not clean_src:
+            raise RuntimeError("提示词为空，无法进行 AI 导演扩充拆分")
+
+        mode = (shot_mode or "auto").strip().lower()
+        chunks = [clean_src] if mode == "single" else split_script_into_director_chunks(clean_src, max_chunk_chars=1100)
+
+        self.raise_if_cancelled()
+        # Keep idle ComfyUI alive on >=20GB GPUs (just unload cached models to ~430MB VRAM) to avoid
+        # 18s ComfyUI cold-restart latency; shut down ComfyUI only on tight-VRAM (<20GB) GPUs.
+        if 0 < self.profile.vram_mb < 20000:
+            self.shutdown_comfy()
+            subprocess.run(["pkill", "-9", "-f", "main.py --listen"], check=False)
+        else:
+            with self.lock:
+                existing_comfy = self.comfy_client
+            if existing_comfy is not None and getattr(existing_comfy, "free_models", None):
+                try:
+                    existing_comfy.free_models()
+                except Exception:
+                    pass
+
+        # Reuse 27B GGUF immediately if it is already cached on disk and 9B is not yet downloaded
+        llm_dir = self.work_dir / "llm_models"
+        fast_cached = (llm_dir / FAST_LLM_FILENAME).is_file() and (llm_dir / FAST_LLM_FILENAME).stat().st_size > 100_000_000
+        big_cached = (llm_dir / DEFAULT_LLM_FILENAME).is_file() and (llm_dir / DEFAULT_LLM_FILENAME).stat().st_size > 100_000_000
+        eff_tier = "flagship27b" if (llm_tier == "fast9b" and not fast_cached and big_cached and self.profile.vram_mb >= 20000) else llm_tier
+        llm_url, llm_filename, llm_label = resolve_director_llm(eff_tier, vram_mb=self.profile.vram_mb)
+
+        port = self.llama_port
+        base_url = f"http://127.0.0.1:{port}"
+        keep_warm_on_80gb = bool(self.profile.vram_mb >= 70000 and llm_filename == FAST_LLM_FILENAME)
+
+        warm_proc = self.active_llama_proc
+        is_warm_ready = False
+        if warm_proc is not None and warm_proc.poll() is None and getattr(self, "_active_llama_model", "") == llm_filename:
+            try:
+                with urllib.request.urlopen(f"{base_url}/health", timeout=2) as r:
+                    is_warm_ready = r.status == 200
+            except Exception:
+                is_warm_ready = False
+
+        log_fh = None
+        proc = warm_proc
+        if not is_warm_ready:
+            subprocess.run(["pkill", "-9", "-f", f"llama-server.*--port {port}"], check=False)
+            ensure_aria2()
+            self.set_stage("无审查导演扩充拆分", f"正在启动无审查 {llm_label}，拆解多幕镜头与动态声效剧本...")
+            server_bin, env = setup_llama_server(str(self.work_dir))
+            llm_path = llm_dir / llm_filename
+            download_file(llm_url, str(llm_path))
+            self.raise_if_cancelled()
+
+            log_fh = open(self.work_dir / f"llama_single_director_{port}.log", "w")
+            proc = subprocess.Popen(
+                build_llama_server_args(
+                    str(server_bin),
+                    str(llm_path),
+                    port,
+                    vram_mb=max(15360, self.profile.vram_mb),
+                    ctx_size=8192,
+                ),
+                env=env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+            )
+            self.active_llama_proc = proc
+            self._active_llama_model = llm_filename
+
+        succeeded = False
+        try:
+            if not is_warm_ready:
+                t0 = time.time()
+                ready = False
+                while time.time() - t0 < 180:
+                    self.raise_if_cancelled()
+                    if proc is not None and proc.poll() is not None:
+                        raise RuntimeError("无审查导演 LLM 意外退出，请检查日志")
+                    try:
+                        with urllib.request.urlopen(f"{base_url}/health", timeout=3) as r:
+                            if r.status == 200:
+                                ready = True
+                                break
+                    except Exception:
+                        time.sleep(1.0)
+                if not ready:
+                    raise RuntimeError("等待无审查导演 LLM 启动超时")
+
+            all_shots: list[dict[str, Any]] = []
+            merged_chars: dict[str, dict[str, str]] = {}
+            movie_title = ""
+            prev_summary = ""
+            t_all = time.time()
+
+            for ci, chunk_txt in enumerate(chunks, start=1):
+                self.raise_if_cancelled()
+                msgs = build_single_video_director_messages(
+                    raw_prompt=chunk_txt,
+                    char_groups=char_groups,
+                    duration_sec=duration_sec,
+                    width=width,
+                    height=height,
+                    shot_mode=mode,
+                    prev_shot_summary=prev_summary,
+                    known_characters=list(merged_chars.values()) or None,
+                )
+                payload = {
+                    "messages": msgs,
+                    "temperature": 0.35,
+                    "max_tokens": 2560,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+                chunk_plan: dict[str, Any] | None = None
+                last_err: Exception | None = None
+                for attempt in range(2):
+                    try:
+                        chunk_tag = f" ({ci}/{len(chunks)})" if len(chunks) > 1 else ""
+                        self.set_stage(
+                            f"无审查导演扩充拆分{chunk_tag}",
+                            f"正在用 {llm_label} 扩充拆解剧情{chunk_tag}（已产出 {len(all_shots)} 镜）...",
+                        )
+                        raw_out, _toks, _el = stream_chat_completion(
+                            base_url,
+                            payload,
+                            cancel_check=self.raise_if_cancelled,
+                            timeout=180,
+                        )
+                        chunk_plan = parse_single_video_director_plan(
+                            raw_out,
+                            num_chars=len(char_groups),
+                            default_duration_sec=duration_sec,
+                        )
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        self.append_log(f"导演拆镜第 {ci} 段第 {attempt + 1} 次解析重试：{exc}")
+
+                if chunk_plan is None:
+                    if len(chunks) == 1:
+                        raise RuntimeError(f"导演拆分解析失败：{last_err}")
+                    norm_fb, _ = normalize_single_shot_char_tokens(chunk_txt, char_groups)
+                    chunk_plan = {
+                        "title": "",
+                        "characters": [],
+                        "shots": [
+                            {
+                                "shot_size": "MS",
+                                "duration_sec": duration_sec,
+                                "same_scene_as_prev": len(all_shots) > 0,
+                                "excerpt": chunk_txt[:24],
+                                "blocking": "",
+                                "keyframe_prompt": distill_opening_keyframe_script(norm_fb, num_chars=len(char_groups)),
+                                "video_prompt": norm_fb,
+                            }
+                        ],
+                    }
+
+                if not movie_title and chunk_plan.get("title"):
+                    movie_title = str(chunk_plan["title"])
+                for ch_it in chunk_plan.get("characters") or []:
+                    cid = ch_it["id"]
+                    if cid not in merged_chars or (ch_it.get("role_noun") and not merged_chars[cid].get("role_noun")):
+                        merged_chars[cid] = dict(ch_it)
+
+                chunk_shots = list(chunk_plan.get("shots") or [])
+                if mode == "single":
+                    chunk_shots = chunk_shots[:1]
+                for s_i, sh_item in enumerate(chunk_shots):
+                    sh_copy = dict(sh_item)
+                    if len(all_shots) == 0:
+                        sh_copy["same_scene_as_prev"] = False
+                    all_shots.append(sh_copy)
+                    prev_summary = f"{sh_copy.get('excerpt') or ''} | {sh_copy['keyframe_prompt'][:100]}"
+
+            first_sh = all_shots[0]
+            total_el = time.time() - t_all
+            self.append_log(
+                f"无审查导演拆分完成 ({total_el:.1f}s · 共 {len(all_shots)} 镜) | 第1镜首帧(t=0): {first_sh['keyframe_prompt'][:80]}..."
+            )
+            succeeded = True
+            return {
+                "title": movie_title,
+                "characters": list(merged_chars.values()),
+                "shots": all_shots,
+                "shot_size": first_sh["shot_size"],
+                "blocking": first_sh["blocking"],
+                "keyframe_prompt": first_sh["keyframe_prompt"],
+                "video_prompt": first_sh["video_prompt"],
+            }
+        finally:
+            if not (succeeded and keep_warm_on_80gb):
+                self.active_llama_proc = None
+                self._active_llama_model = ""
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=6)
+                    except Exception:
+                        proc.kill()
+                subprocess.run(["pkill", "-9", "-f", f"llama-server.*--port {port}"], check=False)
+                if log_fh is not None:
+                    try:
+                        log_fh.close()
+                    except Exception:
+                        pass
+
     def run_video_job(
         self,
         *,
@@ -3899,11 +4951,19 @@ class StudioState:
         last_frame_b64: str = "",
         ref_source_rel_paths: list[str] | None = None,
         ref_frames_b64: list[str] | None = None,
+        character_ref_groups: list[dict[str, Any]] | None = None,
         continue_from_chain_dir: str = "",
         continue_from_clip_index: int = 0,
         extra_lora_name: str = "",
         extra_lora_url: str = "",
         extra_lora_strength: float = 0.8,
+        keyframe_prompt: str = "",
+        motion_prompt_override: str = "",
+        use_director_llm: bool = False,
+        shot_mode: str = "auto",
+        shots: list[dict[str, Any]] | None = None,
+        auto_merge: bool = True,
+        title: str = "",
     ) -> None:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
@@ -3945,23 +5005,35 @@ class StudioState:
         comfy_input = self.comfy_dir / "input"
         comfy_input.mkdir(parents=True, exist_ok=True)
         ts = int(time.time() * 1000)
+        staged_backing: dict[str, Path] = {}
+
+        def _sync_staged_inputs() -> None:
+            comfy_input.mkdir(parents=True, exist_ok=True)
+            for cn, backing_fp in staged_backing.items():
+                dst_fp = comfy_input / cn
+                if backing_fp.is_file() and not dst_fp.is_file():
+                    shutil.copy2(backing_fp, dst_fp)
 
         def _stage_frame(tag: str, rel_src: str, b64_src: str) -> tuple[str | None, str]:
             if rel_src:
                 src_file = (self.out_dir / rel_src).resolve()
                 if src_file.is_file() and str(src_file).startswith(str(self.out_dir.resolve())):
                     cname = f"h3vid_{tag}_{ts}.png"
+                    comfy_input.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src_file, comfy_input / cname)
+                    staged_backing[cname] = src_file
                     return cname, f"/files/{rel_src}?v={ts}"
             if b64_src:
                 clean = b64_src.split(",", 1)[1] if "," in b64_src else b64_src
                 raw_bytes = normalize_image_to_png(base64.b64decode(clean))
                 cname = f"h3vid_{tag}_{ts}.png"
-                (comfy_input / cname).write_bytes(raw_bytes)
                 saved_rel = f"video_inputs/{cname}"
                 saved_dst = self.out_dir / saved_rel
                 saved_dst.parent.mkdir(parents=True, exist_ok=True)
                 saved_dst.write_bytes(raw_bytes)
+                comfy_input.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(saved_dst, comfy_input / cname)
+                staged_backing[cname] = saved_dst
                 return cname, f"/files/{saved_rel}?v={ts}"
             return None, ""
 
@@ -3971,46 +5043,720 @@ class StudioState:
         last_preview = ""
         ref_cnames: list[str] = []
         ref_previews: list[str] = []
+        staged_char_groups: list[dict[str, Any]] = []
         video_motion_prompt = clean_prompt
+        ref2va_prompt = clean_prompt
 
         if engine == "ref2va" or (use_omni_bridge and not is_continuation):
-            cap = MAX_SCENE_REFS if use_omni_bridge else MAX_H3_REF_IMAGES
-            for idx, rel_p in enumerate((ref_source_rel_paths or [])[:cap]):
-                cn, pv = _stage_frame(f"ref_{idx}", str(rel_p), "")
-                if cn:
-                    ref_cnames.append(cn)
-                    ref_previews.append(pv)
-            for idx, b64_p in enumerate((ref_frames_b64 or [])[: max(0, cap - len(ref_cnames))]):
-                cn, pv = _stage_frame(f"refb_{idx}", "", str(b64_p))
-                if cn:
-                    ref_cnames.append(cn)
-                    ref_previews.append(pv)
+            cap = MAX_REFERENCE_IMAGES if use_omni_bridge else MAX_H3_REF_IMAGES
+            if character_ref_groups:
+                for g_raw in character_ref_groups:
+                    if len(ref_cnames) >= cap or not isinstance(g_raw, dict):
+                        break
+                    raw_items = g_raw.get("refs") or []
+                    if not isinstance(raw_items, list):
+                        continue
+                    g_num = len(staged_char_groups) + 1
+                    raw_lbl = str(g_raw.get("label") or "").strip()
+                    g_label = raw_lbl or f"#{g_num}"
+                    if not raw_lbl or re.match(r"^(?:#\s*\d+|人物\s*\d+)$", raw_lbl):
+                        role_name = f"人物{g_num}"
+                    else:
+                        role_name = raw_lbl
+                    group_slots: list[int] = []
+                    for item in raw_items:
+                        if len(ref_cnames) >= cap or not isinstance(item, dict):
+                            break
+                        rtype = str(item.get("type") or "").strip().lower()
+                        rel_p = str(item.get("rel_path") or "").strip()
+                        b64_p = str(item.get("data") or item.get("b64") or "").strip()
+                        slot_idx = len(ref_cnames)
+                        if rtype == "server" or (rel_p and not b64_p):
+                            cn, pv = _stage_frame(f"refg_{slot_idx}", rel_p, "")
+                        else:
+                            cn, pv = _stage_frame(f"refgb_{slot_idx}", "", b64_p)
+                        if cn:
+                            ref_cnames.append(cn)
+                            ref_previews.append(pv)
+                            group_slots.append(len(ref_cnames))
+                    if group_slots:
+                        staged_char_groups.append(
+                            {
+                                "num": g_num,
+                                "label": g_label,
+                                "role_name": role_name,
+                                "slots": group_slots,
+                            }
+                        )
+            else:
+                for idx, rel_p in enumerate((ref_source_rel_paths or [])[:cap]):
+                    cn, pv = _stage_frame(f"ref_{idx}", str(rel_p), "")
+                    if cn:
+                        ref_cnames.append(cn)
+                        ref_previews.append(pv)
+                for idx, b64_p in enumerate((ref_frames_b64 or [])[: max(0, cap - len(ref_cnames))]):
+                    cn, pv = _stage_frame(f"refb_{idx}", "", str(b64_p))
+                    if cn:
+                        ref_cnames.append(cn)
+                        ref_previews.append(pv)
+
+        def _group_tag_pattern(grp: dict[str, Any]) -> re.Pattern[str]:
+            return build_group_tag_regex(grp)
+
+        custom_kf_clean = (keyframe_prompt or "").strip()
+        custom_mp_clean = (motion_prompt_override or "").strip()
+        eff_shot_mode = (shot_mode or "auto").strip().lower()
+
+        explicit_shots: list[dict[str, Any]] = []
+        if shots and isinstance(shots, list):
+            for idx_s, raw_s in enumerate(shots):
+                if not isinstance(raw_s, dict):
+                    continue
+                s_kf = str(raw_s.get("keyframe_prompt") or "").strip()
+                s_vp = str(raw_s.get("video_prompt") or raw_s.get("prompt") or "").strip()
+                if not s_kf and not s_vp:
+                    continue
+                try:
+                    s_dur = float(raw_s.get("duration_sec") or duration_sec)
+                except (TypeError, ValueError):
+                    s_dur = float(duration_sec)
+                explicit_shots.append(
+                    {
+                        "shot_size": str(raw_s.get("shot_size") or "").strip().upper(),
+                        "duration_sec": round(max(3.0, min(8.0, s_dur)), 1),
+                        "same_scene_as_prev": False if not explicit_shots else bool(raw_s.get("same_scene_as_prev", True)),
+                        "excerpt": str(raw_s.get("excerpt") or "").strip(),
+                        "blocking": str(raw_s.get("blocking") or "").strip(),
+                        "keyframe_prompt": s_kf,
+                        "video_prompt": s_vp or clean_prompt,
+                    }
+                )
+
+        director_plan: dict[str, Any] | None = None
+        if (
+            bool(use_director_llm)
+            and not is_continuation
+            and not explicit_shots
+            and not custom_kf_clean
+        ):
+            try:
+                director_plan = self.direct_single_video_prompt(
+                    prompt=clean_prompt,
+                    char_groups=staged_char_groups,
+                    duration_sec=duration_sec,
+                    width=w,
+                    height=h,
+                    shot_mode=eff_shot_mode,
+                )
+            except Exception as exc:
+                self.raise_if_cancelled()
+                self.append_log(f"无审查导演 LLM 拆分不可用，已自动回退到规则级拆镜与 t=0 首帧提炼：{exc}")
+                director_plan = None
+
+        # Resolve final 1..N shot list (no artificial 1-shot ceiling!)
+        shot_specs: list[dict[str, Any]] = []
+        if explicit_shots:
+            shot_specs = explicit_shots[:1] if eff_shot_mode == "single" else explicit_shots
+        elif director_plan and isinstance(director_plan.get("shots"), list) and director_plan["shots"]:
+            raw_plan_shots = list(director_plan["shots"])
+            shot_specs = raw_plan_shots[:1] if eff_shot_mode == "single" else raw_plan_shots
+        elif (
+            not is_continuation
+            and eff_shot_mode in ("auto", "expand")
+            and not custom_kf_clean
+            and len(clean_prompt) >= 260
+        ):
+            det_beats = split_article_into_video_shots(
+                clean_prompt,
+                ref_labels=[g["label"] for g in staged_char_groups],
+                target_chars_per_shot=180,
+                always_bind_all_refs=True,
+            )
+            for b_i, b in enumerate(det_beats):
+                b_txt = str(b.get("excerpt") or b.get("prompt") or "").strip()
+                if b_txt:
+                    shot_specs.append(
+                        {
+                            "shot_size": "MS",
+                            "duration_sec": duration_sec,
+                            "same_scene_as_prev": b_i > 0,
+                            "excerpt": b_txt[:28],
+                            "blocking": "",
+                            "keyframe_prompt": "",
+                            "video_prompt": b_txt,
+                        }
+                    )
+
+        if len(shot_specs) >= 2 and not is_continuation:
+            num_shots = len(shot_specs)
+            plan_chars = list(director_plan.get("characters") or []) if director_plan else []
+            movie_title = (
+                (title or "").strip()
+                or (str(director_plan.get("title") or "").strip() if director_plan else "")
+                or re.sub(r"\s+", " ", clean_prompt)[:18].strip()
+                or f"short_film_{ts}"
+            )
+            self.append_log(
+                f"启动多镜连续成片《{movie_title}》：共 {num_shots} 镜 · 规格 {w}×{h} · 引擎={raw_engine or engine}"
+            )
+
+            prepared_shots: list[dict[str, Any]] = []
+            # Phase 1: Pre-fuse multi-angle characters ONCE & render all N ~1MP t=0 keyframes in one Qwen pass!
+            if use_omni_bridge and ref_cnames:
+                kf_w, kf_h = compute_cinema_keyframe_size(w, h)
+                img_client = self.ensure_comfy_ready()
+                if "--highvram" in (self.profile.comfy_flags or []) and getattr(img_client, "free_models", None):
+                    img_client.free_models()
+                _sync_staged_inputs()
+
+                base_scene_refs = list(ref_cnames)
+                single_person_slots_m: list[int] | None = None
+                if staged_char_groups:
+                    n_chars = len(staged_char_groups)
+                    if n_chars >= 2:
+                        base_scene_refs = []
+                        for gi, grp in enumerate(staged_char_groups):
+                            g_cnames = [ref_cnames[s - 1] for s in grp["slots"]]
+                            if len(g_cnames) <= 1:
+                                base_scene_refs.append(g_cnames[0])
+                            else:
+                                fuse_tags = ", ".join(f"<image{k}>" for k in range(1, len(g_cnames) + 1))
+                                fuse_prompt = (
+                                    f"Photorealistic crisp portrait of the exact same single person shown across {fuse_tags} ({grp['role_name']}). "
+                                    "Fuse all reference angles to strictly preserve 1:1 exact facial identity, eye shape, nose bridge, lips, hair, "
+                                    "skin tone, and body proportions of this one real person on a clean soft-focus neutral backdrop, "
+                                    "natural flattering lighting, strictly 1 solo person only."
+                                )
+                                fuse_rel = f"videos/keyframes/h3_fuse_{ts}_g{gi + 1}.png"
+                                fuse_dest = self.out_dir / fuse_rel
+                                fuse_wf = build_anchored_workflow(
+                                    prompt=fuse_prompt,
+                                    reference_images=g_cnames,
+                                    width=768,
+                                    height=1024,
+                                    seed=actual_seed + gi + 1,
+                                    backend=self.profile.backend,
+                                    unet_name=self.profile.unet_filename,
+                                    lora_name=DEFAULT_LORA_NAME,
+                                    steps=8,
+                                    cfg=1.0,
+                                    ref_resolution=768,
+                                    filename_prefix=f"h3_fuse_{ts}_g{gi + 1}",
+                                )
+                                self.set_stage(
+                                    f"单人多图锁脸融合 ({gi + 1}/{n_chars})",
+                                    f"正在融合 {grp['label']} 的 {len(g_cnames)} 张角度照为全片固定母图...",
+                                )
+                                img_client.render_to_path(fuse_wf, fuse_dest, cancel_check=self.raise_if_cancelled)
+                                fuse_cname = f"h3vid_fused_g{gi + 1}_{ts}.png"
+                                comfy_input.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(fuse_dest, comfy_input / fuse_cname)
+                                staged_backing[fuse_cname] = fuse_dest
+                                base_scene_refs.append(fuse_cname)
+                    else:
+                        single_person_slots_m = list(staged_char_groups[0]["slots"])
+
+                prev_kf_cname = ""
+                self.set_progress(0, num_shots * 2, eta_s=None)
+                try:
+                    for s_idx, sh in enumerate(shot_specs):
+                        self.raise_if_cancelled()
+                        per_shot_plan = {
+                            "characters": plan_chars,
+                            "shot_size": sh.get("shot_size") or "",
+                            "blocking": sh.get("blocking") or "",
+                            "keyframe_prompt": sh.get("keyframe_prompt") or "",
+                            "video_prompt": sh.get("video_prompt") or clean_prompt,
+                        }
+                        if staged_char_groups:
+                            s_kf_prompt, s_mp_prompt = compile_single_shot_omni_prompts(
+                                raw_prompt=sh.get("video_prompt") or clean_prompt,
+                                char_groups=staged_char_groups,
+                                director_plan=per_shot_plan if sh.get("keyframe_prompt") else None,
+                                single_person_multi_slots=single_person_slots_m,
+                            )
+                        else:
+                            s_kf_base = sh.get("keyframe_prompt") or distill_opening_keyframe_script(
+                                sh.get("video_prompt") or clean_prompt,
+                                num_chars=0,
+                            )
+                            s_kf_prompt = re.sub(r"(?<![a-zA-Z0-9])#\s*(\d{1,2})(?!\d)", lambda m: f"<image{m.group(1)}>", s_kf_base)
+                            if "<image" not in s_kf_prompt.lower():
+                                tags = ", ".join(f"<image{i + 1}>" for i in range(len(base_scene_refs)))
+                                s_kf_prompt = f"Preserve exact facial identity and visual traits from {tags}: {s_kf_prompt}"
+                            s_mp_prompt = re.sub(
+                                r"<\s*(?:Picture|image)\s*\d+\s*>|(?<![a-zA-Z0-9])#\s*\d{1,2}(?!\d)",
+                                "the character",
+                                sh.get("video_prompt") or clean_prompt,
+                                flags=re.IGNORECASE,
+                            ).strip()
+
+                        shot_refs = list(base_scene_refs)
+                        if (
+                            s_idx > 0
+                            and bool(sh.get("same_scene_as_prev", True))
+                            and prev_kf_cname
+                            and len(shot_refs) < MAX_REFERENCE_IMAGES
+                        ):
+                            shot_refs.append(prev_kf_cname)
+                            prev_slot_tag = f"<image{len(shot_refs)}>"
+                            s_kf_prompt = (
+                                f"{s_kf_prompt} Maintain exact physical room environment, lighting, props, and wardrobe "
+                                f"continuity from the immediately preceding shot {prev_slot_tag} in this same scene."
+                            )
+
+                        kf_rel_s = f"videos/keyframes/h3_kf_{ts}_s{s_idx + 1:03d}.png"
+                        kf_dest_s = self.out_dir / kf_rel_s
+                        kf_wf_s = build_anchored_workflow(
+                            prompt=s_kf_prompt,
+                            reference_images=shot_refs,
+                            width=kf_w,
+                            height=kf_h,
+                            seed=actual_seed + s_idx * 17,
+                            backend=self.profile.backend,
+                            unet_name=self.profile.unet_filename,
+                            lora_name=DEFAULT_LORA_NAME,
+                            steps=8,
+                            cfg=1.0,
+                            filename_prefix=f"h3_kf_{ts}_s{s_idx + 1:03d}",
+                        )
+                        self.set_stage(
+                            f"批量锁脸首帧 ({s_idx + 1}/{num_shots})",
+                            f"正在用 Qwen-Image-2.1 精绘第 {s_idx + 1}/{num_shots} 镜 t=0 首帧（{kf_w}×{kf_h}）...",
+                        )
+                        img_client.render_to_path(
+                            kf_wf_s,
+                            kf_dest_s,
+                            on_tick=lambda el, _si=s_idx + 1: self.set_stage(
+                                f"批量锁脸首帧 ({_si}/{num_shots})",
+                                f"正在渲染第 {_si}/{num_shots} 镜百万像素首帧（已耗时 {el:.0f}s）...",
+                            ),
+                            cancel_check=self.raise_if_cancelled,
+                        )
+                        kf_cn_s = f"h3vid_omnikf_{ts}_s{s_idx + 1:03d}.png"
+                        comfy_input.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(kf_dest_s, comfy_input / kf_cn_s)
+                        staged_backing[kf_cn_s] = kf_dest_s
+                        prev_kf_cname = kf_cn_s
+                        self.set_progress(s_idx + 1, num_shots * 2, eta_s=None)
+                        prepared_shots.append(
+                            {
+                                "spec": sh,
+                                "first_cname": kf_cn_s,
+                                "first_preview": f"/files/{kf_rel_s}?v={ts}",
+                                "kf_prompt": s_kf_prompt,
+                                "motion_prompt": s_mp_prompt,
+                                "mode_label": "omni_fl2va",
+                            }
+                        )
+                finally:
+                    if getattr(img_client, "free_models", None):
+                        img_client.free_models()
+            else:
+                for sh in shot_specs:
+                    base_vp = str(sh.get("video_prompt") or clean_prompt).strip()
+                    if engine == "ref2va" and staged_char_groups:
+                        norm_rp, mentioned_g = normalize_single_shot_char_tokens(base_vp, staged_char_groups)
+                        rp_s = norm_rp
+                        for gi, grp in enumerate(staged_char_groups):
+                            tok = f"{{{{char_{int(grp['num'])}}}}}"
+                            slots = grp["slots"]
+                            pic_tags = ", ".join(f"<Picture {s}>" for s in slots)
+                            fp_s = (
+                                f"{grp['role_name']} (the exact same single person across {pic_tags})"
+                                if len(slots) > 1
+                                else f"{grp['role_name']} ({pic_tags})"
+                            )
+                            if tok in rp_s:
+                                rp_s = rp_s.replace(tok, fp_s, 1).replace(tok, grp["role_name"])
+                        unm = [i for i in range(len(staged_char_groups)) if i not in mentioned_g]
+                        if unm and "<picture" not in rp_s.lower():
+                            cls_s = [
+                                f"{staged_char_groups[gi]['role_name']}: {', '.join(f'<Picture {s}>' for s in staged_char_groups[gi]['slots'])}"
+                                for gi in unm
+                            ]
+                            rp_s = f"Character identity references ({'; '.join(cls_s)}): {rp_s}"
+                        mp_final = rp_s
+                    else:
+                        _, mp_final = compile_single_shot_omni_prompts(
+                            raw_prompt=base_vp,
+                            char_groups=staged_char_groups,
+                        )
+                    prepared_shots.append(
+                        {
+                            "spec": sh,
+                            "first_cname": None,
+                            "first_preview": ref_previews[0] if ref_previews else "",
+                            "kf_prompt": str(sh.get("keyframe_prompt") or ""),
+                            "motion_prompt": mp_final,
+                            "mode_label": "ref2va" if engine == "ref2va" else "t2v",
+                        }
+                    )
+
+            # Phase 2: Render all N voiced MiniMax-H3 clips in one resident H3 pass!
+            h3_profile = select_h3_video_profile(self.profile.gpu_name, self.profile.vram_mb, variant=engine)
+            try:
+                client, dl_lora = self.ensure_h3_video_ready(
+                    steps=steps,
+                    extra_lora_url=extra_lora_url,
+                    video_engine=engine,
+                    need_motion_context=False,
+                )
+            except TypeError:
+                client, dl_lora = self.ensure_h3_video_ready(steps=steps, extra_lora_url=extra_lora_url)
+            _sync_staged_inputs()
+            resolved_extra_lora = dl_lora or (extra_lora_name.strip() or None)
+            has_mc = bool(getattr(client, "has_node", None) and client.has_node("MiniMaxH3MotionContext"))
+
+            rendered_clips: list[tuple[str, Path]] = []
+            rendered_clips_meta: list[dict[str, Any]] = []
+            created_entries: list[dict[str, Any]] = []
+            try:
+                for s_idx, psh in enumerate(prepared_shots):
+                    self.raise_if_cancelled()
+                    sh = psh["spec"]
+                    sh_dur = float(sh.get("duration_sec") or duration_sec)
+                    sh_len = snap_h3_frame_count(sh_dur, fps=24)
+                    sh_seed = actual_seed + s_idx
+                    sid = f"s{s_idx + 1:03d}"
+                    fname_s = f"h3_{ts}_{sid}.mp4"
+                    rel_s = f"videos/{fname_s}"
+                    dest_s = self.out_dir / rel_s
+                    dest_s.parent.mkdir(parents=True, exist_ok=True)
+                    mc_dir_s = f"h3_context/multi_{ts}_{sid}" if has_mc else ""
+                    save_mc_s = 1 if has_mc else 0
+                    t_clip = time.time()
+
+                    if h3_profile.two_phase:
+                        cache_dir = self.work_dir / "h3_cond_cache"
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+                        cache_path_s = str(cache_dir / f"cond_{ts}_{sid}.pt")
+                        if engine == "ref2va":
+                            wf_enc_s = build_h3_ref2va_encode_workflow(
+                                prompt=psh["motion_prompt"],
+                                reference_images=ref_cnames,
+                                width=w,
+                                height=h,
+                                length=sh_len,
+                                clip_name=h3_profile.clip_filename,
+                                vae_encode_name=h3_profile.vae_encode_filename,
+                                cache_path=cache_path_s,
+                            )
+                        else:
+                            wf_enc_s = build_h3_video_encode_workflow(
+                                prompt=psh["motion_prompt"],
+                                width=w,
+                                height=h,
+                                length=sh_len,
+                                first_frame=psh["first_cname"],
+                                last_frame=None,
+                                clip_name=h3_profile.clip_filename,
+                                vae_encode_name=h3_profile.vae_encode_filename,
+                                cache_path=cache_path_s,
+                            )
+                        self.set_stage(
+                            f"H3 条件编码 ({s_idx + 1}/{num_shots})",
+                            f"正在编码第 {s_idx + 1}/{num_shots} 镜视频条件...",
+                        )
+                        client.run_workflow(wf_enc_s, dest_path=None, timeout_s=600, cancel_check=self.raise_if_cancelled)
+                        client.free_models()
+                        wf_ren_s = build_h3_video_render_workflow(
+                            cache_path=cache_path_s,
+                            seed=sh_seed,
+                            steps=steps,
+                            unet_name=h3_profile.unet_filename,
+                            lora_name=turbo_lora,
+                            extra_lora_name=resolved_extra_lora,
+                            extra_lora_strength=extra_lora_strength,
+                            shift_video=shift_video,
+                            vae_decode_name=h3_profile.vae_decode_filename,
+                            vae_audio_name=h3_profile.vae_audio_filename,
+                            fps=24.0,
+                            filename_prefix=f"video/h3_{ts}_{sid}",
+                            motion_context_dir=mc_dir_s,
+                            prev_clip_index=0,
+                            save_clip_index=save_mc_s,
+                            geiru_drop=False,
+                            is_last_clip=True,
+                        )
+                        self.set_stage(
+                            f"H3 视频连拍 ({s_idx + 1}/{num_shots})",
+                            f"正在渲染第 {s_idx + 1}/{num_shots} 镜有声视频（{w}×{h} · {sh_len}帧）...",
+                        )
+                        client.run_workflow(wf_ren_s, dest_path=dest_s, timeout_s=1200, cancel_check=self.raise_if_cancelled)
+                        Path(cache_path_s).unlink(missing_ok=True)
+                    else:
+                        wf_sp_s = build_h3_video_singlepass_workflow(
+                            prompt=psh["motion_prompt"],
+                            width=w,
+                            height=h,
+                            length=sh_len,
+                            first_frame=psh["first_cname"],
+                            last_frame=None,
+                            reference_images=ref_cnames,
+                            video_engine=engine,
+                            seed=sh_seed,
+                            steps=steps,
+                            unet_name=h3_profile.unet_filename,
+                            clip_name=h3_profile.clip_filename,
+                            lora_name=turbo_lora,
+                            extra_lora_name=resolved_extra_lora,
+                            extra_lora_strength=extra_lora_strength,
+                            shift_video=shift_video,
+                            vae_encode_name=h3_profile.vae_encode_filename,
+                            vae_decode_name=h3_profile.vae_decode_filename,
+                            vae_audio_name=h3_profile.vae_audio_filename,
+                            fps=24.0,
+                            filename_prefix=f"video/h3_{ts}_{sid}",
+                            motion_context_dir=mc_dir_s,
+                            prev_clip_index=0,
+                            save_clip_index=save_mc_s,
+                            geiru_drop=False,
+                            is_last_clip=True,
+                        )
+                        self.set_stage(
+                            f"H3 视频连拍 ({s_idx + 1}/{num_shots})",
+                            f"正在渲染第 {s_idx + 1}/{num_shots} 镜有声视频（{w}×{h} · {sh_len}帧 · {steps}步）...",
+                        )
+                        client.run_workflow(
+                            wf_sp_s,
+                            dest_path=dest_s,
+                            timeout_s=1200,
+                            on_tick=lambda el, _si=s_idx + 1: self.set_stage(
+                                f"H3 视频连拍 ({_si}/{num_shots})",
+                                f"正在渲染第 {_si}/{num_shots} 镜有声视频（已耗时 {el:.0f}s）...",
+                            ),
+                            cancel_check=self.raise_if_cancelled,
+                        )
+
+                    clip_el = round(time.time() - t_clip, 2)
+                    last_rel_s = f"videos/h3_{ts}_{sid}_last.png"
+                    has_last_s = self._extract_video_last_frame(dest_s, self.out_dir / last_rel_s)
+                    entry_s = {
+                        "filename": fname_s,
+                        "article_title": movie_title,
+                        "shot_id": f"{s_idx + 1}/{num_shots}",
+                        "excerpt": str(sh.get("excerpt") or ""),
+                        "prompt": str(sh.get("video_prompt") or clean_prompt),
+                        "keyframe_prompt": psh["kf_prompt"],
+                        "motion_prompt": psh["motion_prompt"],
+                        "mode": psh["mode_label"],
+                        "video_engine": engine,
+                        "width": w,
+                        "height": h,
+                        "length": sh_len,
+                        "duration_sec": round(sh_len / 24.0, 2),
+                        "steps": steps,
+                        "quality_mode": qmode,
+                        "seed": sh_seed,
+                        "extra_lora": resolved_extra_lora or "",
+                        "first_frame_url": psh["first_preview"],
+                        "last_frame_in_url": "",
+                        "ref_urls": ref_previews,
+                        "character_groups": [
+                            {"label": g["label"], "count": len(g["slots"])}
+                            for g in staged_char_groups
+                        ],
+                        "latent_chain_dir": mc_dir_s,
+                        "latent_clip_index": save_mc_s,
+                        "url": f"/files/{rel_s}?v={ts}",
+                        "rel_path": rel_s,
+                        "last_frame_rel_path": last_rel_s if has_last_s else "",
+                        "last_frame_url": f"/files/{last_rel_s}?v={ts}" if has_last_s else "",
+                        "elapsed_sec": clip_el,
+                    }
+                    with self.lock:
+                        self.video_history.insert(0, entry_s)
+                    created_entries.append(entry_s)
+                    rendered_clips.append((sid, dest_s))
+                    rendered_clips_meta.append(
+                        {
+                            "path": str(dest_s),
+                            "shot_id": sid,
+                            "same_scene_as_prev": bool(sh.get("same_scene_as_prev", s_idx > 0)),
+                            "dialogue": "",
+                            "speaker": "",
+                        }
+                    )
+                    self.set_progress((num_shots if use_omni_bridge and ref_cnames else 0) + s_idx + 1, (num_shots * 2 if use_omni_bridge and ref_cnames else num_shots), eta_s=None)
+            finally:
+                if getattr(client, "free_models", None):
+                    try:
+                        client.free_models()
+                    except Exception:
+                        pass
+
+            # Phase 3: Automatically merge all N shots into 1 seamless continuous voiced MP4!
+            if bool(auto_merge) and len(rendered_clips) >= 2:
+                merged_entry = self._merge_cinema_clips_pro(
+                    rendered_clips,
+                    rendered_clips_meta,
+                    clean_title=movie_title,
+                    total_todo=num_shots,
+                    width=w,
+                    height=h,
+                    pro_postprod=True,
+                    burn_subtitles=False,
+                )
+                if merged_entry:
+                    m_url = str(merged_entry.get("url") or "")
+                    with self.lock:
+                        for ce in created_entries:
+                            ce["merged_url"] = m_url
+            self._persist_storyboard()
+            self.schedule_drive_sync(include_zip=False)
+            return
+
+        if len(shot_specs) == 1 and not custom_kf_clean and not custom_mp_clean:
+            s0 = shot_specs[0]
+            duration_sec = float(s0.get("duration_sec") or duration_sec)
+            length = snap_h3_frame_count(duration_sec, fps=24)
+
+        recorded_kf_prompt = ""
 
         if engine == "ref2va":
             first_preview = ref_previews[0] if ref_previews else ""
             mode_label = "ref2va_chain" if is_continuation else "ref2va"
+            base_rp = (
+                custom_mp_clean
+                or (str(director_plan.get("video_prompt") or "").strip() if director_plan else "")
+                or clean_prompt
+            )
+            if staged_char_groups:
+                norm_rp, mentioned_groups = normalize_single_shot_char_tokens(base_rp, staged_char_groups)
+                rp = norm_rp
+                for gi, grp in enumerate(staged_char_groups):
+                    cnum = int(grp["num"])
+                    tok = f"{{{{char_{cnum}}}}}"
+                    rname = grp["role_name"]
+                    slots = grp["slots"]
+                    pic_tags = ", ".join(f"<Picture {s}>" for s in slots)
+                    first_phrase = (
+                        f"{rname} (the exact same single person across {pic_tags})"
+                        if len(slots) > 1
+                        else f"{rname} ({pic_tags})"
+                    )
+                    if tok in rp:
+                        rp = rp.replace(tok, first_phrase, 1)
+                        rp = rp.replace(tok, rname)
+                unmentioned = [i for i in range(len(staged_char_groups)) if i not in mentioned_groups]
+                if unmentioned and "<picture" not in rp.lower():
+                    clauses = []
+                    for gi in unmentioned:
+                        grp = staged_char_groups[gi]
+                        pic_tags = ", ".join(f"<Picture {s}>" for s in grp["slots"])
+                        if len(grp["slots"]) > 1:
+                            clauses.append(f"{grp['role_name']}: same single person across {pic_tags}")
+                        else:
+                            clauses.append(f"{grp['role_name']}: {pic_tags}")
+                    rp = f"Character identity references ({'; '.join(clauses)}): {rp}"
+                ref2va_prompt = rp
+            else:
+                ref2va_prompt = base_rp
         elif use_omni_bridge and ref_cnames and not is_continuation:
             kf_w, kf_h = compute_cinema_keyframe_size(w, h)
-            kf_prompt = re.sub(
-                r"<\s*Picture\s+(\d+)\s*>",
-                lambda m: f"<image{m.group(1)}>",
-                clean_prompt,
-                flags=re.IGNORECASE,
-            )
-            kf_prompt = re.sub(
-                r"(?<![a-zA-Z0-9])#([1-8])\b",
-                lambda m: f"<image{m.group(1)}>",
-                kf_prompt,
-            )
-            if "<image" not in kf_prompt.lower():
-                tags = ", ".join(f"<image{i + 1}>" for i in range(len(ref_cnames)))
-                kf_prompt = f"Preserve exact facial identity and visual traits from {tags}: {kf_prompt}"
             img_client = self.ensure_comfy_ready()
+            if "--highvram" in (self.profile.comfy_flags or []) and getattr(img_client, "free_models", None):
+                img_client.free_models()
+            _sync_staged_inputs()
+
+            scene_ref_cnames = list(ref_cnames)
+            single_person_slots: list[int] | None = None
+
+            if staged_char_groups:
+                n_chars = len(staged_char_groups)
+                if n_chars >= 2:
+                    # 2-Step Identity Pre-Fusion for Multi-Person Shots:
+                    # Fuse each multi-photo character into 1 clean solo portrait first so the scene keyframe
+                    # receives STRICTLY 1 <imageK> slot per person (eliminating extra-person cross-attention cloning!).
+                    scene_ref_cnames = []
+                    for gi, grp in enumerate(staged_char_groups):
+                        g_cnames = [ref_cnames[s - 1] for s in grp["slots"]]
+                        if len(g_cnames) <= 1:
+                            scene_ref_cnames.append(g_cnames[0])
+                        else:
+                            fuse_tags = ", ".join(f"<image{k}>" for k in range(1, len(g_cnames) + 1))
+                            fuse_prompt = (
+                                f"Photorealistic crisp portrait of the exact same single person shown across {fuse_tags} ({grp['role_name']}). "
+                                "Fuse all reference angles to strictly preserve 1:1 exact facial identity, eye shape, nose bridge, lips, hair, "
+                                "skin tone, and body proportions of this one real person on a clean soft-focus neutral backdrop, "
+                                "natural flattering lighting, strictly 1 solo person only."
+                            )
+                            fuse_rel = f"videos/keyframes/h3_fuse_{ts}_g{gi + 1}.png"
+                            fuse_dest = self.out_dir / fuse_rel
+                            fuse_wf = build_anchored_workflow(
+                                prompt=fuse_prompt,
+                                reference_images=g_cnames,
+                                width=768,
+                                height=1024,
+                                seed=actual_seed + gi + 1,
+                                backend=self.profile.backend,
+                                unet_name=self.profile.unet_filename,
+                                lora_name=DEFAULT_LORA_NAME,
+                                steps=8,
+                                cfg=1.0,
+                                ref_resolution=768,
+                                filename_prefix=f"h3_fuse_{ts}_g{gi + 1}",
+                            )
+                            self.set_stage(
+                                f"单人多图锁脸融合 ({gi + 1}/{n_chars})",
+                                f"正在将 {grp['label']} 的 {len(g_cnames)} 张角度照融合为单人高还原母图（消除多人同框分身）...",
+                            )
+                            img_client.render_to_path(
+                                fuse_wf,
+                                fuse_dest,
+                                on_tick=lambda el, _gl=grp["label"]: self.set_stage(
+                                    "单人多图锁脸融合",
+                                    f"正在融合 {_gl} 多角度母图（已耗时 {el:.0f}s）...",
+                                ),
+                                cancel_check=self.raise_if_cancelled,
+                            )
+                            fuse_cname = f"h3vid_fused_g{gi + 1}_{ts}.png"
+                            comfy_input.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(fuse_dest, comfy_input / fuse_cname)
+                            staged_backing[fuse_cname] = fuse_dest
+                            scene_ref_cnames.append(fuse_cname)
+                else:
+                    single_person_slots = list(staged_char_groups[0]["slots"])
+
+                kf_prompt, video_motion_prompt = compile_single_shot_omni_prompts(
+                    raw_prompt=clean_prompt,
+                    char_groups=staged_char_groups,
+                    director_plan=director_plan,
+                    custom_keyframe_prompt=custom_kf_clean,
+                    custom_video_prompt=custom_mp_clean,
+                    single_person_multi_slots=single_person_slots,
+                )
+            else:
+                kf_base = custom_kf_clean or distill_opening_keyframe_script(clean_prompt, num_chars=0)
+                kf_prompt = re.sub(
+                    r"<\s*Picture\s+(\d+)\s*>",
+                    lambda m: f"<image{m.group(1)}>",
+                    kf_base,
+                    flags=re.IGNORECASE,
+                )
+                kf_prompt = re.sub(
+                    r"(?<![a-zA-Z0-9])#\s*(\d{1,2})(?!\d)",
+                    lambda m: f"<image{m.group(1)}>",
+                    kf_prompt,
+                )
+                if "<image" not in kf_prompt.lower():
+                    tags = ", ".join(f"<image{i + 1}>" for i in range(len(ref_cnames)))
+                    kf_prompt = f"Preserve exact facial identity and visual traits from {tags}: {kf_prompt}"
+                video_motion_prompt = re.sub(
+                    r"<\s*(?:Picture|image)\s*\d+\s*>|(?<![a-zA-Z0-9])#\s*\d{1,2}(?!\d)",
+                    "the character",
+                    custom_mp_clean or clean_prompt,
+                    flags=re.IGNORECASE,
+                ).strip()
+
+            recorded_kf_prompt = kf_prompt
+
             kf_rel = f"videos/keyframes/h3_kf_{ts}.png"
             kf_dest = self.out_dir / kf_rel
             kf_wf = build_anchored_workflow(
                 prompt=kf_prompt,
-                reference_images=ref_cnames,
+                reference_images=scene_ref_cnames,
                 width=kf_w,
                 height=kf_h,
                 seed=actual_seed,
@@ -4021,7 +5767,7 @@ class StudioState:
                 cfg=1.0,
                 filename_prefix=f"h3_kf_{ts}",
             )
-            self.set_stage("锁脸首帧生成", f"正在用 Qwen-Image-2.1 生成百万像素锁脸首帧（{kf_w}×{kf_h}）...")
+            self.set_stage("锁脸首帧生成", f"正在用 Qwen-Image-2.1 生成百万像素锁脸首帧（{kf_w}×{kf_h} · {len(scene_ref_cnames)} 主体槽位）...")
             img_client.render_to_path(
                 kf_wf,
                 kf_dest,
@@ -4031,15 +5777,11 @@ class StudioState:
             if getattr(img_client, "free_models", None):
                 img_client.free_models()
             first_cname = f"h3vid_omnikf_{ts}.png"
+            comfy_input.mkdir(parents=True, exist_ok=True)
             shutil.copy2(kf_dest, comfy_input / first_cname)
+            staged_backing[first_cname] = kf_dest
             first_preview = f"/files/{kf_rel}?v={ts}"
             last_cname, last_preview = _stage_frame("last", last_source_rel_path, last_frame_b64)
-            video_motion_prompt = re.sub(
-                r"<\s*(?:Picture|image)\s*\d+\s*>",
-                "the character",
-                clean_prompt,
-                flags=re.IGNORECASE,
-            ).strip()
             mode_label = "omni_fl2va"
         else:
             if not is_continuation:
@@ -4066,6 +5808,7 @@ class StudioState:
             )
         except TypeError:
             client, dl_lora = self.ensure_h3_video_ready(steps=steps, extra_lora_url=extra_lora_url)
+        _sync_staged_inputs()
         resolved_extra_lora = dl_lora or (extra_lora_name.strip() or None)
 
         has_mc = bool(getattr(client, "has_node", None) and client.has_node("MiniMaxH3MotionContext"))
@@ -4095,7 +5838,7 @@ class StudioState:
             cache_path = str(cache_dir / f"cond_{ts}.pt")
             if engine == "ref2va":
                 wf_enc = build_h3_ref2va_encode_workflow(
-                    prompt=clean_prompt,
+                    prompt=ref2va_prompt,
                     reference_images=ref_cnames,
                     width=w,
                     height=h,
@@ -4159,7 +5902,7 @@ class StudioState:
             self.set_progress(2, 2, eta_s=0)
         else:
             wf_sp = build_h3_video_singlepass_workflow(
-                prompt=clean_prompt if engine == "ref2va" else video_motion_prompt,
+                prompt=ref2va_prompt if engine == "ref2va" else video_motion_prompt,
                 width=w,
                 height=h,
                 length=length,
@@ -4187,13 +5930,20 @@ class StudioState:
                 is_last_clip=True,
             )
             self.set_stage("H3 视频渲染中", f"正在用 MiniMax-H3 ({engine.upper()} · {steps}步 + SOL-VAE) 单 pass 渲染有声视频...")
-            client.run_workflow(
-                wf_sp,
-                dest_path=dest,
-                timeout_s=1200,
-                on_tick=lambda el: self.set_stage("H3 视频渲染中", f"正在渲染 H3 有声视频（{w}×{h} · {steps}步 · 已耗时 {el:.0f}s）..."),
-                cancel_check=self.raise_if_cancelled,
-            )
+            try:
+                client.run_workflow(
+                    wf_sp,
+                    dest_path=dest,
+                    timeout_s=1200,
+                    on_tick=lambda el: self.set_stage("H3 视频渲染中", f"正在渲染 H3 有声视频（{w}×{h} · {steps}步 · 已耗时 {el:.0f}s）..."),
+                    cancel_check=self.raise_if_cancelled,
+                )
+            finally:
+                if getattr(client, "free_models", None):
+                    try:
+                        client.free_models()
+                    except Exception:
+                        pass
             self.set_progress(1, 1, eta_s=0)
 
         elapsed = round(time.time() - t_total, 2)
@@ -4202,6 +5952,8 @@ class StudioState:
         entry = {
             "filename": fname,
             "prompt": clean_prompt,
+            "keyframe_prompt": recorded_kf_prompt,
+            "motion_prompt": ref2va_prompt if engine == "ref2va" else video_motion_prompt,
             "mode": mode_label,
             "video_engine": engine,
             "width": w,
@@ -4215,6 +5967,10 @@ class StudioState:
             "first_frame_url": first_preview,
             "last_frame_in_url": last_preview,
             "ref_urls": ref_previews,
+            "character_groups": [
+                {"label": g["label"], "count": len(g["slots"])}
+                for g in staged_char_groups
+            ],
             "latent_chain_dir": mc_dir,
             "latent_clip_index": save_mc_idx,
             "url": f"/files/{rel}?v={ts}",
@@ -8133,6 +9889,63 @@ def create_studio_server(
                 self._send_json({"ok": ok, "error": "" if ok else "当前已有任务正在运行"}, 200 if ok else 409)
                 return
 
+            if path == "/api/video_direct_prompt":
+                raw_p = str(payload.get("prompt") or "").strip()
+                if not raw_p:
+                    self._send_json({"ok": False, "error": "请先填写剧情与动作描述"}, 400)
+                    return
+                with state.lock:
+                    if state.busy:
+                        self._send_json({"ok": False, "error": "当前已有任务正在运行，请稍候"}, 409)
+                        return
+                    state.busy = True
+                    state.cancel_event.clear()
+                    state.last_error = ""
+                try:
+                    raw_labels = list(payload.get("character_labels") or [])
+                    preview_groups: list[dict[str, Any]] = []
+                    for idx, lbl in enumerate(raw_labels, start=1):
+                        s_lbl = str(lbl or "").strip() or f"#{idx}"
+                        r_name = f"人物{idx}" if re.match(r"^(?:#\s*\d+|人物\s*\d+)$", s_lbl) else s_lbl
+                        preview_groups.append(
+                            {
+                                "num": idx,
+                                "label": s_lbl,
+                                "role_name": r_name,
+                                "slots": [idx],
+                            }
+                        )
+                    plan = state.direct_single_video_prompt(
+                        prompt=raw_p,
+                        char_groups=preview_groups,
+                        duration_sec=float(payload.get("duration_sec") or 5.0),
+                        width=int(payload.get("width") or 640),
+                        height=int(payload.get("height") or 832),
+                        shot_mode=str(payload.get("shot_mode") or "auto"),
+                    )
+                    ui_view = format_director_plan_for_ui_preview(plan, preview_groups)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "title": ui_view["title"],
+                            "shot_count": ui_view["shot_count"],
+                            "shots": ui_view["shots"],
+                            "keyframe_prompt": ui_view["keyframe_prompt"],
+                            "video_prompt": ui_view["video_prompt"],
+                            "blocking": ui_view["blocking"],
+                            "shot_size": ui_view["shot_size"],
+                            "characters": plan.get("characters") or [],
+                        }
+                    )
+                except Exception as exc:
+                    state.last_error = str(exc)
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
+                finally:
+                    state.set_stage("空闲", "就绪")
+                    with state.lock:
+                        state.busy = False
+                return
+
             if path == "/api/video":
                 ok = state.launch_bg(
                     state.run_video_job,
@@ -8149,11 +9962,19 @@ def create_studio_server(
                     last_frame_b64=str(payload.get("last_frame_b64") or ""),
                     ref_source_rel_paths=list(payload.get("ref_source_rel_paths") or []),
                     ref_frames_b64=list(payload.get("ref_frames_b64") or []),
+                    character_ref_groups=list(payload.get("character_ref_groups") or []) or None,
                     continue_from_chain_dir=str(payload.get("continue_from_chain_dir") or ""),
                     continue_from_clip_index=int(payload.get("continue_from_clip_index") or 0),
                     extra_lora_name=str(payload.get("extra_lora_name") or ""),
                     extra_lora_url=str(payload.get("extra_lora_url") or ""),
                     extra_lora_strength=float(payload.get("extra_lora_strength") if payload.get("extra_lora_strength") is not None else 0.8),
+                    keyframe_prompt=str(payload.get("keyframe_prompt") or ""),
+                    motion_prompt_override=str(payload.get("motion_prompt_override") or ""),
+                    use_director_llm=bool(payload.get("use_director_llm", False)),
+                    shot_mode=str(payload.get("shot_mode") or "auto"),
+                    shots=list(payload.get("shots") or []) or None,
+                    auto_merge=bool(payload.get("auto_merge", True)),
+                    title=str(payload.get("title") or ""),
                 )
                 self._send_json({"ok": ok, "error": "" if ok else "当前已有任务正在运行"}, 200 if ok else 409)
                 return
@@ -8397,6 +10218,29 @@ def create_studio_server(
     return ThreadingHTTPServer((host, port), Handler)
 
 
+def _start_colab_vm_self_keepalive(work_dir: Path) -> None:
+    """In-VM background heartbeat pinging local Colab Jupyter endpoints so the VM stays active
+    even during brief client network blips."""
+
+    def _loop() -> None:
+        marker = work_dir / ".colab_studio_active"
+        while True:
+            try:
+                marker.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+            except Exception:
+                pass
+            for url in ("http://127.0.0.1:8080/api/sessions", "http://127.0.0.1:8080/api/kernels"):
+                try:
+                    with urllib.request.urlopen(url, timeout=3) as r:
+                        r.read()
+                except Exception:
+                    pass
+            time.sleep(120.0)
+
+    t = threading.Thread(target=_loop, name="colab-vm-keepalive", daemon=True)
+    t.start()
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Colab Web Studio for Uncensored Qwen-Image-2.1")
     p.add_argument("--host", default="127.0.0.1")
@@ -8409,8 +10253,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--auth-token", default="", help="Optional secret token for public HTTPS tunnel access")
     args = p.parse_args(argv)
 
+    work_dir_path = Path(args.work_dir)
+    if work_dir_path.is_dir():
+        _start_colab_vm_self_keepalive(work_dir_path)
+
     state = StudioState(
-        work_dir=Path(args.work_dir),
+        work_dir=work_dir_path,
         comfy_dir=Path(args.comfy_dir),
         out_dir=Path(args.out_dir) if args.out_dir else None,
         comfy_port=args.comfy_port,

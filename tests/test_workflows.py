@@ -16,7 +16,7 @@ def test_select_runtime_profile_prefers_fp8_on_l4():
 
     a100 = select_runtime_profile("NVIDIA A100-SXM4-40GB", 40960)
     assert a100.backend == "fp8"
-    assert "--highvram" in a100.comfy_flags
+    assert "--highvram" not in a100.comfy_flags
 
 
 def test_select_runtime_profile_uses_gguf_and_fp16_pair_on_t4():

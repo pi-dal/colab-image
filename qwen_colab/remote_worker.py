@@ -289,7 +289,13 @@ def ensure_comfyui_installed(comfy_dir: str = "/content/ComfyUI") -> None:
     cpath = Path(comfy_dir)
     if (cpath / "main.py").exists():
         return
+    preserved_inputs: list[tuple[str, bytes]] = []
     if cpath.exists():
+        pre_input = cpath / "input"
+        if pre_input.is_dir():
+            for fp in pre_input.iterdir():
+                if fp.is_file():
+                    preserved_inputs.append((fp.name, fp.read_bytes()))
         log(f"Cleaning incomplete ComfyUI directory at {cpath} before cloning...")
         shutil.rmtree(cpath)
     log("Cloning ComfyUI...")
@@ -297,6 +303,11 @@ def ensure_comfyui_installed(comfy_dir: str = "/content/ComfyUI") -> None:
         ["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", comfy_dir],
         check=True,
     )
+    if preserved_inputs:
+        restored_dir = cpath / "input"
+        restored_dir.mkdir(parents=True, exist_ok=True)
+        for fname, raw in preserved_inputs:
+            (restored_dir / fname).write_bytes(raw)
     log("Installing ComfyUI Python requirements (reusing Colab CUDA PyTorch)...")
     req_src = (cpath / "requirements.txt").read_text(encoding="utf-8")
     filtered = [
@@ -335,6 +346,10 @@ def setup_comfyui_and_image_weights(profile: RuntimeProfile, comfy_dir: str = "/
     for item in manifest:
         download_file(item["url"], item["dest"])
     ensure_h3_cond_cache_node(comfy_dir)
+    try:
+        ensure_h3_motion_context_installed(comfy_dir)
+    except Exception as exc:
+        log(f"Optional ComfyUI-H3-Motion-Context preinstall skipped ({exc}); will retry on demand.")
     log("Stage 2 (ComfyUI + Uncensored Qwen-Image-2.1) files ready.")
 
 
@@ -485,7 +500,7 @@ def build_llama_server_args(
         "-c",
         eff_ctx,
         "-fa",
-        "off",
+        "off" if (0 < vram_mb < 20000) else "on",
         "-b",
         "2048",
         "-ub",
@@ -757,11 +772,18 @@ class ComfyLocalClient:
         self.log_handle: Any = None
 
     def alive(self) -> bool:
-        try:
-            with urllib.request.urlopen(f"{self.base_url}/system_stats", timeout=4) as r:
-                return r.status == 200
-        except Exception:
-            return False
+        for path in ("/api/system_stats", "/system_stats"):
+            try:
+                with urllib.request.urlopen(f"{self.base_url}{path}", timeout=4) as r:
+                    if r.status == 200:
+                        return True
+            except urllib.error.HTTPError as err:
+                if err.code == 404:
+                    continue
+                return False
+            except Exception:
+                return False
+        return False
 
     def boot(self, flags: list[str]) -> None:
         if self.alive():
@@ -781,11 +803,16 @@ class ComfyLocalClient:
             *eff_flags,
         ]
         log(f"Booting headless ComfyUI: {' '.join(cmd)}")
+        boot_env = dict(os.environ)
+        boot_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         self.proc = subprocess.Popen(
             cmd,
             cwd=str(self.comfy_dir),
+            env=boot_env,
+            stdin=subprocess.DEVNULL,
             stdout=self.log_handle,
             stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         t0 = time.time()
         while not self.alive():
@@ -796,7 +823,7 @@ class ComfyLocalClient:
         log(f"ComfyUI ready in {time.time() - t0:.1f}s.")
 
     def verify_nodes(self, backend: str) -> None:
-        with urllib.request.urlopen(f"{self.base_url}/object_info", timeout=30) as r:
+        with urllib.request.urlopen(f"{self.base_url}/api/object_info", timeout=30) as r:
             info = json.loads(r.read().decode("utf-8"))
         required = ["CLIPLoader", "VAELoader", "TextEncodeQwenImage21", "QwenImage21Cache", "LoraLoaderModelOnly"]
         required.append("UnetLoaderGGUF" if backend == "gguf" else "UNETLoader")
@@ -806,7 +833,7 @@ class ComfyLocalClient:
 
     def has_node(self, node_name: str) -> bool:
         try:
-            with urllib.request.urlopen(f"{self.base_url}/object_info/{node_name}", timeout=10) as r:
+            with urllib.request.urlopen(f"{self.base_url}/api/object_info/{node_name}", timeout=10) as r:
                 data = json.loads(r.read().decode("utf-8"))
                 return node_name in data
         except Exception:
@@ -814,7 +841,7 @@ class ComfyLocalClient:
 
     def free_models(self) -> None:
         req = urllib.request.Request(
-            f"{self.base_url}/free",
+            f"{self.base_url}/api/free",
             data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -835,7 +862,7 @@ class ComfyLocalClient:
         """Submit any ComfyUI workflow (encode-only when dest_path is None, or video/image output)."""
         t0 = time.time()
         req = urllib.request.Request(
-            f"{self.base_url}/prompt",
+            f"{self.base_url}/api/prompt",
             data=json.dumps({"prompt": workflow}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -851,7 +878,7 @@ class ComfyLocalClient:
         while time.time() - t0 < timeout_s:
             if cancel_check is not None:
                 cancel_check()
-            with urllib.request.urlopen(f"{self.base_url}/history/{prompt_id}", timeout=15) as r:
+            with urllib.request.urlopen(f"{self.base_url}/api/history/{prompt_id}", timeout=15) as r:
                 hist = json.loads(r.read().decode("utf-8"))
             if prompt_id in hist:
                 entry = hist[prompt_id]
@@ -923,7 +950,7 @@ class ComfyLocalClient:
     ) -> float:
         t0 = time.time()
         req = urllib.request.Request(
-            f"{self.base_url}/prompt",
+            f"{self.base_url}/api/prompt",
             data=json.dumps({"prompt": workflow}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -940,7 +967,7 @@ class ComfyLocalClient:
         while time.time() - t0 < timeout_s:
             if cancel_check is not None:
                 cancel_check()
-            with urllib.request.urlopen(f"{self.base_url}/history/{prompt_id}", timeout=15) as r:
+            with urllib.request.urlopen(f"{self.base_url}/api/history/{prompt_id}", timeout=15) as r:
                 hist = json.loads(r.read().decode("utf-8"))
             if prompt_id in hist:
                 entry = hist[prompt_id]
@@ -973,8 +1000,50 @@ class ComfyLocalClient:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait(timeout=3)
         if self.log_handle:
             self.log_handle.close()
+            self.log_handle = None
+        if self.alive():
+            import signal
+
+            pids: set[int] = set()
+            if shutil.which("lsof"):
+                res = subprocess.run(
+                    ["lsof", "-ti", f"tcp:{self.port}", "-sTCP:LISTEN"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                for tok in (res.stdout or "").split():
+                    if tok.isdigit():
+                        pid = int(tok)
+                        if pid > 1 and pid != os.getpid():
+                            pids.add(pid)
+            if pids:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    for pid in list(pids):
+                        try:
+                            os.kill(pid, sig)
+                        except OSError:
+                            pids.discard(pid)
+                    deadline = time.time() + 1.8
+                    while time.time() < deadline:
+                        if not self.alive():
+                            break
+                        time.sleep(0.1)
+                    if not self.alive():
+                        break
+            elif shutil.which("fuser"):
+                subprocess.run(
+                    ["fuser", "-k", f"{self.port}/tcp"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                deadline = time.time() + 3.0
+                while time.time() < deadline and self.alive():
+                    time.sleep(0.1)
 
 
 def pack_output_tar(out_dir: Path, tar_path: Path) -> None:

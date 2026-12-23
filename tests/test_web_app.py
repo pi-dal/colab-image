@@ -118,6 +118,7 @@ def test_web_api_cancel_job_interrupts_busy_task(tmp_path):
         server.server_close()
 
 
+
 def test_web_api_upload_book_list_chapters_and_download_zip(tmp_path):
     state = StudioState(work_dir=tmp_path)
     server = create_studio_server("127.0.0.1", 0, state)
@@ -162,6 +163,7 @@ def test_web_api_upload_book_list_chapters_and_download_zip(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
 
 
 def test_preset_character_reference_image_lifecycle_and_persistence(tmp_path):
@@ -316,6 +318,7 @@ def test_preset_character_reference_image_lifecycle_and_persistence(tmp_path):
         server.server_close()
 
 
+
 def test_project_zip_import_restores_bible_locked_anchors_scenes_and_images(tmp_path):
     # Build a project ZIP matching the structure of downloaded illustrated packs
     fake_png = b"\x89PNG\r\n\x1a\nfake-png"
@@ -400,6 +403,7 @@ def test_project_zip_import_restores_bible_locked_anchors_scenes_and_images(tmp_
     finally:
         server.shutdown()
         server.server_close()
+
 
 
 def test_render_job_skip_existing_and_preview_limit_only_renders_needed_subset(tmp_path):
@@ -698,6 +702,7 @@ def test_web_app_h3_video_job_available_images_range_streaming_and_ui(tmp_path):
         server.server_close()
 
 
+
 def test_serve_colab_slice_cached_bytes_range():
     from serve_colab import slice_cached_bytes
 
@@ -817,6 +822,7 @@ def test_reload_workspace_merges_full_storyboard_and_bible(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
 
 
 def test_batch_chapter_video_chunked_two_phase_resume_and_ffmpeg_merge(tmp_path):
@@ -1047,6 +1053,7 @@ def test_batch_video_colab_incremental_download_resume_and_local_merge(tmp_path)
     finally:
         server.shutdown()
         server.server_close()
+
 
 
 def test_ensure_comfyui_installed_cleans_partial_dir_and_filters_torch(tmp_path, monkeypatch):
@@ -1404,6 +1411,7 @@ def test_article_video_endpoints_a100_singlepass_and_auth_token(tmp_path):
         server.server_close()
 
 
+
 def test_watch_article_movie_incremental_download_with_auth_token(tmp_path):
     from watch_article_movie import api_get_json, sync_video_outputs
 
@@ -1458,6 +1466,7 @@ def test_watch_article_movie_incremental_download_with_auth_token(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
 
 
 def test_rolling_motion_latent_gc_and_long_beat_distillation(tmp_path):
@@ -1905,6 +1914,635 @@ def test_web_app_serves_self_hosted_static_fonts_and_blocks_traversal(tmp_path):
 
 
 
+def test_run_video_job_fuses_multiple_reference_photos_of_same_person_into_single_identity(tmp_path):
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA L4",
+        vram_mb=23000,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=[],
+    )
+    server_img_rel = "images/lin_side.png"
+    server_img_fp = state.out_dir / server_img_rel
+    server_img_fp.parent.mkdir(parents=True, exist_ok=True)
+    server_img_fp.write_bytes(b"\x89PNG\r\n\x1a\nSIDE_ANGLE")
+
+    captured_img_wf: list[dict] = []
+    captured_vid_enc_wf: list[dict] = []
+
+    class FakeImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            captured_img_wf.append(wf)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nKEYFRAME_1MP")
+            return 1.2
+
+        def free_models(self):
+            pass
+
+    class FakeVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            pass
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            if dest_path is None:
+                captured_vid_enc_wf.append(wf)
+                return 1.0
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(b"0000ftypmp42MULTI_REF")
+            return 2.0
+
+    state.ensure_comfy_ready = lambda: FakeImgClient()
+    state.ensure_h3_video_ready = lambda **kw: (FakeVidClient(), None)
+
+    b64_front = base64.b64encode(b"\x89PNG\r\n\x1a\nFRONT_ANGLE").decode("ascii")
+    b64_half = base64.b64encode(b"\x89PNG\r\n\x1a\nHALF_BODY").decode("ascii")
+    b64_lu1 = base64.b64encode(b"\x89PNG\r\n\x1a\nLU_FRONT").decode("ascii")
+    b64_lu2 = base64.b64encode(b"\x89PNG\r\n\x1a\nLU_SIDE").decode("ascii")
+
+    state.run_video_job(
+        prompt="雨夜竹林石阶前，@林娘子 撑油纸伞缓缓回眸对 @陆谦 轻声开口",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=99,
+        video_engine="omni_fl2va",
+        character_ref_groups=[
+            {
+                "label": "林娘子",
+                "refs": [
+                    {"type": "b64", "data": b64_front},
+                    {"type": "server", "rel_path": server_img_rel},
+                    {"type": "b64", "data": b64_half},
+                ],
+            },
+            {
+                "label": "陆谦",
+                "refs": [
+                    {"type": "b64", "data": b64_lu1},
+                    {"type": "b64", "data": b64_lu2},
+                ],
+            },
+        ],
+    )
+
+    # 2 multi-photo characters -> 2 single-person fusion passes + 1 final 2-slot scene keyframe pass = 3 passes
+    assert len(captured_img_wf) == 3
+    assert "images.image_3" in captured_img_wf[0]["4"]["inputs"]
+    assert "images.image_2" in captured_img_wf[1]["4"]["inputs"]
+    img_inputs = captured_img_wf[2]["4"]["inputs"]
+    assert "images.image_1" in img_inputs and "images.image_2" in img_inputs
+    assert "images.image_3" not in img_inputs
+    # Mixed b64 -> server -> b64 order preserved (slot 2 came from server_img_rel)
+    assert state.video_history[0]["ref_urls"][1].startswith(f"/files/{server_img_rel}?")
+
+    kf_prompt = img_inputs["prompt"]
+    assert kf_prompt.count("<image1>") == 1 and kf_prompt.count("<image2>") == 1
+    assert "林娘子" in kf_prompt and "陆谦" in kf_prompt
+    assert "2 people" in kf_prompt.lower()
+
+    motion_prompt = captured_vid_enc_wf[0]["4"]["inputs"]["prompt"]
+    assert "@林娘子" not in motion_prompt and "@陆谦" not in motion_prompt
+    assert "<image" not in motion_prompt
+    assert "林娘子" in motion_prompt and "陆谦" in motion_prompt
+    assert state.video_history[0]["character_groups"] == [
+        {"label": "林娘子", "count": 3},
+        {"label": "陆谦", "count": 2},
+    ]
+
+
+def test_api_video_endpoint_forwards_character_ref_groups_and_supports_over_8_angles_for_single_person(tmp_path):
+    import time
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA A100-SXM4-80GB",
+        vram_mb=81920,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=["--highvram"],
+    )
+    captured_img_wf: list[dict] = []
+
+    class FakeImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            captured_img_wf.append(wf)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nKF_10_ANGLES")
+            return 1.0
+
+        def free_models(self):
+            pass
+
+    class FakeVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            pass
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(b"0000ftypmp42TEN_ANGLES")
+            return 1.5
+
+    state.ensure_comfy_ready = lambda: FakeImgClient()
+    state.ensure_h3_video_ready = lambda **kw: (FakeVidClient(), None)
+
+    server = create_studio_server("127.0.0.1", 0, state)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        ten_refs = [
+            {"type": "b64", "data": base64.b64encode(f"\x89PNG\r\n\x1a\nANGLE_{i}".encode()).decode("ascii")}
+            for i in range(10)
+        ]
+        req = urllib.request.Request(
+            f"{base}/api/video",
+            data=json.dumps(
+                {
+                    "prompt": "月下庭院回廊，她轻摇团扇含笑开口说话",
+                    "width": 640,
+                    "height": 832,
+                    "duration_sec": 5.0,
+                    "quality_mode": "turbo8",
+                    "seed": 123,
+                    "video_engine": "omni_fl2va",
+                    "character_ref_groups": [{"label": "人物1", "refs": ten_refs}],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8"))["ok"] is True
+
+        deadline = time.time() + 5.0
+        while state.busy and time.time() < deadline:
+            time.sleep(0.05)
+
+        assert not state.busy
+        assert state.last_error == ""
+        assert len(captured_img_wf) == 1
+        img_inputs = captured_img_wf[0]["4"]["inputs"]
+        # All 10 angles of the single person are passed to Qwen-Image-2.1-Omni (up to 16 supported)
+        assert "images.image_10" in img_inputs
+        assert "<image10>" in img_inputs["prompt"]
+        assert "same single person" in img_inputs["prompt"].lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+
+def test_run_video_job_on_cold_vm_preserves_staged_refs_when_comfyui_first_clones(tmp_path):
+    import shutil
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA A100-SXM4-80GB",
+        vram_mb=81920,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=["--highvram"],
+    )
+
+    class ColdBootImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            # Every LoadImage node in the workflow must exist inside state.comfy_dir / "input"
+            for node in wf.values():
+                if isinstance(node, dict) and node.get("class_type") == "LoadImage":
+                    img_name = node["inputs"]["image"]
+                    assert (state.comfy_dir / "input" / img_name).is_file(), f"Missing staged input {img_name}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nCOLD_VM_KF")
+            return 1.0
+
+        def free_models(self):
+            pass
+
+    class ColdBootVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            pass
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            for node in wf.values():
+                if isinstance(node, dict) and node.get("class_type") == "LoadImage":
+                    img_name = node["inputs"]["image"]
+                    assert (state.comfy_dir / "input" / img_name).is_file(), f"Missing H3 input {img_name}"
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(b"0000ftypmp42COLD_VM_OK")
+            return 1.0
+
+    def fake_cold_ensure_comfy_ready():
+        # Mirrors ensure_comfyui_installed() on a fresh Colab VM where main.py does not exist yet
+        if not (state.comfy_dir / "main.py").exists():
+            if state.comfy_dir.exists():
+                shutil.rmtree(state.comfy_dir)
+            state.comfy_dir.mkdir(parents=True, exist_ok=True)
+            (state.comfy_dir / "main.py").write_text("# ComfyUI\n", encoding="utf-8")
+        return ColdBootImgClient()
+
+    state.ensure_comfy_ready = fake_cold_ensure_comfy_ready
+    state.ensure_h3_video_ready = lambda **kw: (ColdBootVidClient(), None)
+
+    b64_a = base64.b64encode(b"\x89PNG\r\n\x1a\nCOLD_A").decode("ascii")
+    b64_b = base64.b64encode(b"\x89PNG\r\n\x1a\nCOLD_B").decode("ascii")
+    state.run_video_job(
+        prompt="庭院月色下回眸轻声说话",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=42,
+        video_engine="omni_fl2va",
+        character_ref_groups=[{"label": "#1", "refs": [{"type": "b64", "data": b64_a}, {"type": "b64", "data": b64_b}]}],
+    )
+    assert len(state.video_history) == 1
+
+
+def test_run_video_job_hash_tags_prefuse_multiperson_refs_into_one_slot_each_and_handle_ime_spaces(tmp_path):
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA L4",
+        vram_mb=23000,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=[],
+    )
+    captured_img_wf: list[dict] = []
+    captured_vid_enc_wf: list[dict] = []
+
+    class FakeImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            captured_img_wf.append(wf)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nRENDERED_PNG")
+            return 1.0
+
+        def free_models(self):
+            pass
+
+    class FakeVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            pass
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            if dest_path is None:
+                captured_vid_enc_wf.append(wf)
+                return 1.0
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(b"0000ftypmp42HASH_FUSED")
+            return 1.5
+
+    state.ensure_comfy_ready = lambda: FakeImgClient()
+    state.ensure_h3_video_ready = lambda **kw: (FakeVidClient(), None)
+
+    p1_a = base64.b64encode(b"\x89PNG\r\n\x1a\nP1_A").decode("ascii")
+    p1_b = base64.b64encode(b"\x89PNG\r\n\x1a\nP1_B").decode("ascii")
+    p1_c = base64.b64encode(b"\x89PNG\r\n\x1a\nP1_C").decode("ascii")
+    p2_a = base64.b64encode(b"\x89PNG\r\n\x1a\nP2_A").decode("ascii")
+
+    state.run_video_job(
+        prompt="#1 静坐在茶亭石凳旁，#2站在阶前注视着 # 1，随后 #1 对 # 2 轻声开口，# 2 伸手递过茶盏给 #1",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=88,
+        video_engine="omni_fl2va",
+        character_ref_groups=[
+            {"label": "#1", "refs": [{"type": "b64", "data": p1_a}, {"type": "b64", "data": p1_b}, {"type": "b64", "data": p1_c}]},
+            {"label": "#2", "refs": [{"type": "b64", "data": p2_a}]},
+        ],
+    )
+
+    # Pass 1 fuses #1's 3 angles into a single portrait; Pass 2 renders the 2-person keyframe with strictly 2 image slots!
+    assert len(captured_img_wf) == 2
+    fuse_inputs = captured_img_wf[0]["4"]["inputs"]
+    assert "images.image_1" in fuse_inputs and "images.image_2" in fuse_inputs and "images.image_3" in fuse_inputs
+    assert "images.image_4" not in fuse_inputs
+
+    kf_inputs = captured_img_wf[1]["4"]["inputs"]
+    assert "images.image_1" in kf_inputs and "images.image_2" in kf_inputs
+    assert "images.image_3" not in kf_inputs
+    kf_prompt = kf_inputs["prompt"]
+    # Each character's visual <imageK> anchor appears ONCE (not repeated 4 times across clauses)
+    assert kf_prompt.count("<image1>") == 1
+    assert kf_prompt.count("<image2>") == 1
+    assert "# 2" not in kf_prompt and "#2" not in kf_prompt and "# 1" not in kf_prompt and "#1" not in kf_prompt
+    assert "2 people" in kf_prompt.lower()
+
+    motion_prompt = captured_vid_enc_wf[0]["4"]["inputs"]["prompt"]
+    assert "#" not in motion_prompt and "<image" not in motion_prompt
+    assert "人物1" in motion_prompt and "人物2" in motion_prompt
+
+
+def test_consecutive_omni_fl2va_jobs_on_80gb_highvram_free_h3_weights_and_never_oom(tmp_path):
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA A100-SXM4-80GB",
+        vram_mb=81920,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=["--highvram"],
+    )
+    vram_state = {"pinned_mb": 0}
+
+    class HighVramComfySimulator:
+        def has_node(self, name):
+            return True
+
+        def free_models(self):
+            vram_state["pinned_mb"] = 0
+
+        def render_to_path(self, wf, dest, **kwargs):
+            # Qwen-Image-2.1 requires ~26 GB; under --highvram, previously pinned models stay resident unless freed!
+            if vram_state["pinned_mb"] + 26000 > 79000:
+                raise RuntimeError("CUDA out of memory: H3 models still pinned in --highvram")
+            vram_state["pinned_mb"] = max(vram_state["pinned_mb"], 26000)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nKF_80GB")
+            return 1.0
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            # Single-pass H3 (DiT + 32B TE + 3 VAEs) pins ~61 GB in --highvram
+            if vram_state["pinned_mb"] + 61000 > 79000 and vram_state["pinned_mb"] != 61000:
+                raise RuntimeError("CUDA out of memory: Qwen models still pinned in --highvram")
+            vram_state["pinned_mb"] = 61000
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(b"0000ftypmp42_80GB_CLIP")
+            return 2.0
+
+    sim = HighVramComfySimulator()
+    state.ensure_comfy_ready = lambda: sim
+    state.ensure_h3_video_ready = lambda **kw: (sim, None)
+
+    ref_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nACTOR").decode("ascii")
+    # Job 1 succeeds
+    state.run_video_job(
+        prompt="#1 在窗前轻声说话",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=1,
+        video_engine="omni_fl2va",
+        character_ref_groups=[{"label": "#1", "refs": [{"type": "b64", "data": ref_b64}]}],
+    )
+    # Job 2 back-to-back must ALSO succeed without OOM!
+    state.run_video_job(
+        prompt="#1 转身微笑开口",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=2,
+        video_engine="omni_fl2va",
+        character_ref_groups=[{"label": "#1", "refs": [{"type": "b64", "data": ref_b64}]}],
+    )
+    assert len(state.video_history) == 2
+    assert vram_state["pinned_mb"] == 0
+
+
+def test_compile_single_shot_omni_prompts_distills_t0_pose_and_eliminates_bare_role_double_counting():
+    from qwen_colab.web_app import compile_single_shot_omni_prompts
+
+    groups = [
+        {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+        {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+    ]
+    raw_script = (
+        "@人物 1 一卷秀发，长裙曳地，静坐在竹亭石案一侧，神色温婉，发髻点缀步摇。"
+        "@人物 2站在阶前，健硕挺拔的身姿面向@人物 1，两人隔案默然相望。"
+        "@人物 1 缓步起身向前，开始递出书卷给 @人物 2，还尝试转身欲走，@人物 2 抬手挽留@人物 1 并轻声开口。"
+    )
+    kf_prompt, motion_prompt = compile_single_shot_omni_prompts(
+        raw_prompt=raw_script,
+        char_groups=groups,
+    )
+
+    # 1. t=0 keyframe keeps ONLY the opening static setup (Sentences 1-2) and drops Sentence 3's sequential actions!
+    assert "静坐在竹亭石案一侧" in kf_prompt
+    assert "隔案默然相望" in kf_prompt
+    assert "开始递出书卷" not in kf_prompt
+    assert "还尝试转身欲走" not in kf_prompt
+    assert "抬手挽留" not in kf_prompt
+
+    # 2. Strict single <imageK> visual anchor per character + definite coreference (ZERO bare '人物1'/'人物2' tokens!)
+    assert kf_prompt.count("<image1>") == 1
+    assert kf_prompt.count("<image2>") == 1
+    assert "人物1" not in kf_prompt
+    assert "人物2" not in kf_prompt
+    assert "该女子" in kf_prompt
+    assert "2" in kf_prompt and "people" in kf_prompt.lower()
+
+    # 3. Full 0->5s motion prompt retains ALL 3 sentences for MiniMax-H3
+    assert "静坐在竹亭石案一侧" in motion_prompt
+    assert "开始递出书卷" in motion_prompt
+    assert "抬手挽留" in motion_prompt
+    assert "<image" not in motion_prompt and "@人物" not in motion_prompt
+
+
+def test_single_video_director_messages_and_parser_normalize_hash_tags_and_enforce_t0_split():
+    from qwen_colab.web_app import (
+        build_single_video_director_messages,
+        compile_single_shot_omni_prompts,
+        normalize_single_shot_char_tokens,
+        parse_single_video_director_plan,
+    )
+
+    groups = [
+        {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+        {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+    ]
+    norm_txt, mentioned = normalize_single_shot_char_tokens(
+        "#1 静坐在窗侧，# 2 站在案旁注视着 @人物 1，随后 #1 缓步走近 #2",
+        groups,
+    )
+    assert norm_txt == "{{char_1}} 静坐在窗侧，{{char_2}} 站在案旁注视着 {{char_1}}，随后 {{char_1}} 缓步走近 {{char_2}}"
+    assert mentioned == {0, 1}
+
+    msgs = build_single_video_director_messages(
+        raw_prompt="#1 静坐在窗侧，#2 站在案旁注视着 #1，随后 #1 缓步走近 #2 轻声交谈",
+        char_groups=groups,
+        duration_sec=5.0,
+        width=640,
+        height=832,
+    )
+    assert len(msgs) == 2
+    assert "uncensored" in msgs[0]["content"].lower()
+    assert "{{char_1}}" in msgs[1]["content"] and "{{char_2}}" in msgs[1]["content"]
+
+    fake_llm_reply = """<think>split t=0 vs motion</think>
+```json
+{
+  "characters": [
+    {"id": "char_1", "role_noun": "青裙女子", "gender": "female"},
+    {"id": "char_2", "role_noun": "挺拔男子", "gender": "male"}
+  ],
+  "shot_size": "MS",
+  "blocking": "{{char_1}} 位于画面左侧窗前静坐，{{char_2}} 位于画面右侧书案旁站立面向 {{char_1}}",
+  "keyframe_prompt": "柔和日光书斋内景，背景虚化干净无杂人，柔和侧逆光勾勒人物轮廓。{{char_1}} 静坐在木窗左侧抬头凝望，{{char_2}} 站在画面右侧书案旁与 {{char_1}} 默然对视。{{char_3}}",
+  "video_prompt": "从双人对视起始，{{char_1}} 缓缓起身走近 {{char_2}} 轻声交谈，{{char_2}} 递过手中书卷给 {{char_1}}，镜头缓慢微推，伴随书页翻动声与室外风吹竹叶声。"
+}
+```"""
+    plan = parse_single_video_director_plan(fake_llm_reply, num_chars=2)
+    assert "{{char_3}}" not in plan["keyframe_prompt"]
+    assert plan["shot_size"] == "MS"
+
+    kf_prompt, motion_prompt = compile_single_shot_omni_prompts(
+        raw_prompt="#1 静坐在窗侧，#2 站在案旁注视着 #1，随后 #1 缓步走近 #2 轻声交谈",
+        char_groups=groups,
+        director_plan=plan,
+    )
+    assert kf_prompt.count("<image1>") == 1
+    assert kf_prompt.count("<image2>") == 1
+    assert "人物1" not in kf_prompt and "人物2" not in kf_prompt
+    assert "青裙女子" in kf_prompt and "挺拔男子" in kf_prompt
+    assert "轻声交谈" not in kf_prompt
+    assert "轻声交谈" in motion_prompt and "书页翻动声" in motion_prompt
+    assert "{{" not in kf_prompt and "{{" not in motion_prompt
+
+
+def test_run_video_job_uses_uncensored_director_llm_and_api_preview_endpoint_works(tmp_path):
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA A100-SXM4-80GB",
+        vram_mb=81920,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=[],
+    )
+    captured_img_wf: list[dict] = []
+    captured_vid_enc_wf: list[dict] = []
+    director_calls: list[dict] = []
+
+    class FakeImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            captured_img_wf.append(wf)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nKF_DIRECTED")
+            return 1.0
+
+        def free_models(self):
+            pass
+
+    class FakeVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            pass
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            captured_vid_enc_wf.append(wf)
+            if dest_path is None:
+                return 1.0
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(b"0000ftypmp42DIRECTED_CLIP")
+            return 1.5
+
+    def fake_direct_single_video_prompt(*, prompt, char_groups, duration_sec=5.0, width=640, height=832, **kwargs):
+        director_calls.append({"prompt": prompt, "num_groups": len(char_groups)})
+        return {
+            "characters": [
+                {"id": "char_1", "role_noun": "红衣女子", "gender": "female"},
+                {"id": "char_2", "role_noun": "黑衣男子", "gender": "male"},
+            ],
+            "shot_size": "MCU",
+            "blocking": "{{char_1}} 位于画面左侧回眸，{{char_2}} 位于画面右侧驻足凝视",
+            "keyframe_prompt": "清雅茶室中近景，背景虚化无杂人，{{char_1}} 在左侧茶案旁静坐抬头，{{char_2}} 在右侧窗边站立凝视 {{char_1}}。",
+            "video_prompt": "{{char_1}} 缓缓起身走向 {{char_2}} 轻声问候，{{char_2}} 伸手递上书卷给 {{char_1}}，伴随茶水倾倒声与衣袂摩擦声。",
+        }
+
+    state.ensure_comfy_ready = lambda: FakeImgClient()
+    state.ensure_h3_video_ready = lambda **kw: (FakeVidClient(), None)
+    state.direct_single_video_prompt = fake_direct_single_video_prompt
+
+    p1 = base64.b64encode(b"\x89PNG\r\n\x1a\nA1").decode("ascii")
+    p2 = base64.b64encode(b"\x89PNG\r\n\x1a\nA2").decode("ascii")
+    state.run_video_job(
+        prompt="#1 坐在茶案旁看 #2，随后起身走向 #2 交谈",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=77,
+        video_engine="omni_fl2va",
+        use_director_llm=True,
+        character_ref_groups=[
+            {"label": "#1", "refs": [{"type": "b64", "data": p1}]},
+            {"label": "#2", "refs": [{"type": "b64", "data": p2}]},
+        ],
+    )
+
+    assert len(director_calls) == 1
+    kf_sent = captured_img_wf[0]["4"]["inputs"]["prompt"]
+    vid_sent = captured_vid_enc_wf[0]["4"]["inputs"]["prompt"]
+    assert kf_sent.count("<image1>") == 1 and kf_sent.count("<image2>") == 1
+    assert "红衣女子" in kf_sent and "黑衣男子" in kf_sent
+    assert "起身走向" not in kf_sent
+    assert "起身走向" in vid_sent and "衣袂摩擦声" in vid_sent
+    assert state.video_history[0]["keyframe_prompt"]
+    assert state.video_history[0]["motion_prompt"]
+
+    # Also verify /api/video_direct_prompt preview endpoint returns editable t=0 + motion prompts
+    server = create_studio_server("127.0.0.1", 0, state)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/video_direct_prompt",
+            data=json.dumps(
+                {
+                    "prompt": "#1 坐在茶案旁看 #2，随后起身走向 #2 交谈",
+                    "character_labels": ["#1", "#2"],
+                    "duration_sec": 5.0,
+                    "width": 640,
+                    "height": 832,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read().decode("utf-8"))
+            assert body["ok"] is True
+            assert "静坐抬头" in body["keyframe_prompt"]
+            assert "起身走向" in body["video_prompt"]
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 
@@ -1916,3 +2554,470 @@ def test_web_app_serves_self_hosted_static_fonts_and_blocks_traversal(tmp_path):
 
 
 
+
+
+
+
+
+
+
+def test_direct_single_video_prompt_runs_real_method_frees_comfy_vram_and_streams_llama(tmp_path, monkeypatch):
+    import http.server
+    from pathlib import Path
+    from qwen_colab import web_app
+    from qwen_colab.workflows import RuntimeProfile
+
+    freed = {"count": 0}
+
+    class DummyComfy:
+        def free_models(self):
+            freed["count"] += 1
+
+    class FakeLlamaHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+        def do_POST(self):
+            if self.path == "/v1/chat/completions":
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                reply = json.dumps(
+                    {
+                        "characters": [
+                            {"id": "char_1", "role_noun": "撑伞女子", "gender": "female"},
+                            {"id": "char_2", "role_noun": "高大男子", "gender": "male"},
+                        ],
+                        "shot_size": "MS",
+                        "blocking": "{{char_1}} 位于左侧石阶驻足，{{char_2}} 位于右侧廊下站立",
+                        "keyframe_prompt": "庭院竹林回廊，背景虚化干净，{{char_1}} 撑伞站在左侧石阶抬头凝望，{{char_2}} 站在廊前与 {{char_1}} 默然对视。",
+                        "video_prompt": "{{char_1}} 缓步走上石阶向 {{char_2}} 轻声开口，{{char_2}} 抬手替 {{char_1}} 接过雨伞，伴随细雨声。",
+                    },
+                    ensure_ascii=False,
+                )
+                sse = (
+                    "data: "
+                    + json.dumps({"choices": [{"delta": {"content": reply}}]}, ensure_ascii=False)
+                    + "\n\ndata: [DONE]\n\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(sse)
+
+    llama_httpd = http.server.HTTPServer(("127.0.0.1", 0), FakeLlamaHandler)
+    llama_port = llama_httpd.server_address[1]
+    t_llama = threading.Thread(target=llama_httpd.serve_forever, daemon=True)
+    t_llama.start()
+
+    try:
+        state = StudioState(work_dir=tmp_path, llama_port=llama_port)
+        state.profile = RuntimeProfile(
+            gpu_name="NVIDIA A100-SXM4-80GB",
+            vram_mb=81920,
+            backend="fp8",
+            unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+            comfy_flags=[],
+        )
+        state.comfy_client = DummyComfy()
+
+        monkeypatch.setattr(web_app, "ensure_aria2", lambda: None)
+        monkeypatch.setattr(web_app, "setup_llama_server", lambda wd: (tmp_path / "llama-server", {}))
+        monkeypatch.setattr(web_app, "download_file", lambda url, dst: Path(dst).parent.mkdir(parents=True, exist_ok=True))
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        real_popen = web_app.subprocess.Popen
+        popen_calls = {"count": 0}
+
+        def _counting_popen(args, **kw):
+            if "llama-server" in str(args[0]):
+                popen_calls["count"] += 1
+                return FakeProc()
+            return real_popen(args, **kw)
+
+        monkeypatch.setattr(web_app.subprocess, "Popen", _counting_popen)
+        monkeypatch.setattr(web_app.subprocess, "run", lambda *a, **kw: None)
+
+        plan = state.direct_single_video_prompt(
+            prompt="#1 撑伞站在石阶看 #2，随后走上石阶与 #2 交谈",
+            char_groups=[
+                {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+                {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+            ],
+            duration_sec=5.0,
+            width=640,
+            height=832,
+        )
+        assert freed["count"] == 1
+        assert popen_calls["count"] == 1
+        assert "默然对视" in plan["keyframe_prompt"]
+        assert "走上石阶" not in plan["keyframe_prompt"]
+        assert "走上石阶" in plan["video_prompt"]
+
+        # Second call on 80GB A100 reuses warm llama-server without respawning
+        plan2 = state.direct_single_video_prompt(
+            prompt="#1 与 #2 对视微笑，随后 #2 轻握 #1 的手",
+            char_groups=[
+                {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+                {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+            ],
+        )
+        assert popen_calls["count"] == 1
+        assert plan2["keyframe_prompt"]
+    finally:
+        llama_httpd.shutdown()
+        llama_httpd.server_close()
+
+
+def test_parse_video_director_plan_supports_unlimited_multi_shot_list_and_expand_mode():
+    from qwen_colab.web_app import (
+        build_single_video_director_messages,
+        format_director_plan_for_ui_preview,
+        parse_single_video_director_plan,
+    )
+
+    groups = [
+        {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+        {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+    ]
+    msgs = build_single_video_director_messages(
+        raw_prompt="#1 与 #2 在竹林石阶重逢交谈",
+        char_groups=groups,
+        duration_sec=5.0,
+        width=640,
+        height=832,
+        shot_mode="expand",
+    )
+    assert "shots" in msgs[1]["content"]
+    assert "expand" in msgs[0]["content"].lower() or "多幕" in msgs[1]["content"] or "multi-shot" in msgs[0]["content"].lower()
+
+    multi_json = """```json
+{
+  "title": "竹林重逢",
+  "characters": [
+    {"id": "char_1", "role_noun": "青裙女子", "gender": "female"},
+    {"id": "char_2", "role_noun": "挺拔男子", "gender": "male"}
+  ],
+  "shots": [
+    {
+      "shot_size": "MS",
+      "duration_sec": 4.5,
+      "same_scene_as_prev": false,
+      "excerpt": "石阶驻足对视",
+      "blocking": "{{char_1}} 站在左侧竹径，{{char_2}} 站在右侧亭前凝视",
+      "keyframe_prompt": "晨雾竹林庭院，{{char_1}} 伫立在石阶左侧回眸，{{char_2}} 站在右侧亭边驻足与 {{char_1}} 对视。{{char_5}}",
+      "video_prompt": "{{char_2}} 缓步走向 {{char_1}}，目光专注，伴随轻柔脚步声与风吹竹叶声。"
+    },
+    {
+      "shot_size": "MCU",
+      "duration_sec": 5.5,
+      "same_scene_as_prev": true,
+      "excerpt": "走近递交书信",
+      "blocking": "{{char_1}} 在左抬头，{{char_2}} 在右递出书函",
+      "keyframe_prompt": "同一晨雾竹林中近景，{{char_1}} 抬头凝望面前的 {{char_2}}，{{char_2}} 双手递出书函静止定格。",
+      "video_prompt": "{{char_1}} 伸手接过 {{char_2}} 递来的书函，{{char_2}} 轻声开口嘱咐，镜头微推。"
+    },
+    {
+      "shot_size": "CU",
+      "duration_sec": 5.0,
+      "same_scene_as_prev": true,
+      "excerpt": "展信微笑点头",
+      "blocking": "{{char_1}} 与 {{char_2}} 近景相对",
+      "keyframe_prompt": "同一竹林晨光特写，{{char_1}} 手执书函展颜微笑，{{char_2}} 含笑注视 {{char_1}} 的静止瞬间。",
+      "video_prompt": "{{char_1}} 展开书函点头致意，{{char_2}} 微笑回应，伴随清脆鸟鸣与微风环境音。"
+    }
+  ]
+}
+```"""
+    plan = parse_single_video_director_plan(multi_json, num_chars=2)
+    assert plan["title"] == "竹林重逢"
+    assert len(plan["shots"]) == 3
+    assert "{{char_5}}" not in plan["shots"][0]["keyframe_prompt"]
+    assert plan["shots"][1]["same_scene_as_prev"] is True
+    assert plan["shots"][1]["duration_sec"] == 5.5
+
+    ui_view = format_director_plan_for_ui_preview(plan, groups)
+    assert len(ui_view["shots"]) == 3
+    assert "#1" in ui_view["shots"][0]["keyframe_prompt"]
+    assert "#2" in ui_view["shots"][2]["video_prompt"]
+
+
+def test_direct_single_video_prompt_chunks_long_narrative_without_truncating_shots(tmp_path, monkeypatch):
+    import http.server
+    from pathlib import Path
+    from qwen_colab import web_app
+    from qwen_colab.workflows import RuntimeProfile
+
+    llm_requests: list[str] = []
+
+    class MultiChunkLlamaHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+        def do_POST(self):
+            if self.path == "/v1/chat/completions":
+                raw_body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
+                user_txt = raw_body["messages"][-1]["content"]
+                llm_requests.append(user_txt)
+                idx = len(llm_requests)
+                reply = json.dumps(
+                    {
+                        "title": "长篇测试",
+                        "characters": [
+                            {"id": "char_1", "role_noun": "青衣女子", "gender": "female"},
+                            {"id": "char_2", "role_noun": "黑衣男子", "gender": "male"},
+                        ],
+                        "shots": [
+                            {
+                                "shot_size": "MS",
+                                "duration_sec": 5.0,
+                                "same_scene_as_prev": idx > 1,
+                                "excerpt": f"第{idx}段A",
+                                "blocking": "{{char_1}} 在左，{{char_2}} 在右",
+                                "keyframe_prompt": f"第{idx}段首镜静止定格：{{{{char_1}}}} 与 {{{{char_2}}}} 对视。",
+                                "video_prompt": f"第{idx}段首镜动态：{{{{char_1}}}} 向 {{{{char_2}}}} 轻声开口。",
+                            },
+                            {
+                                "shot_size": "CU",
+                                "duration_sec": 5.0,
+                                "same_scene_as_prev": True,
+                                "excerpt": f"第{idx}段B",
+                                "blocking": "{{char_1}} 与 {{char_2}} 近景",
+                                "keyframe_prompt": f"第{idx}段次镜静止定格：{{{{char_1}}}} 凝视 {{{{char_2}}}}。",
+                                "video_prompt": f"第{idx}段次镜动态：{{{{char_2}}}} 轻抚 {{{{char_1}}}} 肩头。",
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                sse = (
+                    "data: "
+                    + json.dumps({"choices": [{"delta": {"content": reply}}]}, ensure_ascii=False)
+                    + "\n\ndata: [DONE]\n\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(sse)
+
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), MultiChunkLlamaHandler)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        state = StudioState(work_dir=tmp_path, llama_port=port)
+        state.profile = RuntimeProfile("NVIDIA A100-SXM4-80GB", 81920, "fp8", "qwen-fp8.safetensors", [])
+        monkeypatch.setattr(web_app, "ensure_aria2", lambda: None)
+        monkeypatch.setattr(web_app, "setup_llama_server", lambda wd: (tmp_path / "llama-server", {}))
+        monkeypatch.setattr(web_app, "download_file", lambda url, dst: Path(dst).parent.mkdir(parents=True, exist_ok=True))
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        real_popen = web_app.subprocess.Popen
+        monkeypatch.setattr(
+            web_app.subprocess,
+            "Popen",
+            lambda args, **kw: FakeProc() if "llama-server" in str(args[0]) else real_popen(args, **kw),
+        )
+        monkeypatch.setattr(web_app.subprocess, "run", lambda *a, **kw: None)
+
+        # ~2600 chars across 30 sentences -> must split into >=2 chunks and accumulate all 4+ shots!
+        long_story = "。".join(
+            f"第{i}幕场景里，#1 缓步走近窗前凝望夜色，#2 站在身后轻声呼唤 #1 的名字并伸手相迎"
+            for i in range(1, 75)
+        )
+        plan = state.direct_single_video_prompt(
+            prompt=long_story,
+            char_groups=[
+                {"num": 1, "label": "#1", "role_name": "人物1", "slots": [1]},
+                {"num": 2, "label": "#2", "role_name": "人物2", "slots": [2]},
+            ],
+            shot_mode="auto",
+        )
+        assert len(llm_requests) >= 2
+        assert len(plan["shots"]) == 2 * len(llm_requests)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_run_video_job_batches_multi_shot_keyframes_with_scene_continuity_and_auto_merges_full_mp4(tmp_path):
+    from qwen_colab.workflows import RuntimeProfile
+
+    state = StudioState(work_dir=tmp_path)
+    state.profile = RuntimeProfile(
+        gpu_name="NVIDIA A100-SXM4-80GB",
+        vram_mb=81920,
+        backend="fp8",
+        unet_filename="qwen-image-2.1-step90000-FP8-comfy.safetensors",
+        comfy_flags=[],
+    )
+    phase_trace: list[str] = []
+    captured_kf_wfs: list[dict] = []
+    captured_vid_wfs: list[dict] = []
+    merged_calls: list[dict] = []
+
+    class FakeImgClient:
+        def render_to_path(self, wf, dest, **kwargs):
+            phase_trace.append("img")
+            captured_kf_wfs.append(wf)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"\x89PNG\r\n\x1a\nKF_MULTI")
+            return 1.0
+
+        def free_models(self):
+            phase_trace.append("img_free")
+
+    class FakeVidClient:
+        def has_node(self, name):
+            return False
+
+        def free_models(self):
+            phase_trace.append("vid_free")
+
+        def run_workflow(self, wf, dest_path=None, **kwargs):
+            phase_trace.append("vid")
+            captured_vid_wfs.append(wf)
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(b"0000ftypmp42MULTI_CLIP")
+            return 1.5
+
+    def fake_direct(*, prompt, char_groups, **kwargs):
+        return {
+            "title": "庭院三幕连拍",
+            "characters": [
+                {"id": "char_1", "role_noun": "青裙女子", "gender": "female"},
+                {"id": "char_2", "role_noun": "高大男子", "gender": "male"},
+            ],
+            "shots": [
+                {
+                    "shot_size": "MS",
+                    "duration_sec": 5.0,
+                    "same_scene_as_prev": False,
+                    "excerpt": "第一幕：亭前对视",
+                    "blocking": "{{char_1}} 在左静坐，{{char_2}} 在右站立",
+                    "keyframe_prompt": "晨光茶亭内景，{{char_1}} 静坐在石桌左侧抬头，{{char_2}} 站在桌旁低头对视。",
+                    "video_prompt": "{{char_1}} 与 {{char_2}} 默然对视，微风吹动衣袂。",
+                },
+                {
+                    "shot_size": "MCU",
+                    "duration_sec": 5.0,
+                    "same_scene_as_prev": True,
+                    "excerpt": "第二幕：起身走近",
+                    "blocking": "{{char_1}} 起身走近 {{char_2}}",
+                    "keyframe_prompt": "同一晨光茶亭中近景，{{char_1}} 站在面前的 {{char_2}} 身前静止瞬间。",
+                    "video_prompt": "{{char_1}} 轻声向 {{char_2}} 问候，伴随风吹竹叶声。",
+                },
+                {
+                    "shot_size": "CU",
+                    "duration_sec": 5.0,
+                    "same_scene_as_prev": True,
+                    "excerpt": "第三幕：递交茶盏",
+                    "blocking": "{{char_2}} 递茶给 {{char_1}} 特写",
+                    "keyframe_prompt": "同一茶亭特写，{{char_2}} 双手奉上青瓷茶盏，{{char_1}} 伸手欲接定格。",
+                    "video_prompt": "{{char_1}} 接过 {{char_2}} 递来的茶盏微笑致谢，镜头微推。",
+                },
+            ],
+        }
+
+    def fake_merge_pro(
+        rendered_clips,
+        rendered_clips_meta,
+        *,
+        clean_title,
+        total_todo,
+        width,
+        height,
+        pro_postprod,
+        burn_subtitles,
+    ):
+        merged_calls.append({"count": len(rendered_clips), "title": clean_title})
+        mp4_rel = "videos/merged/full_3shots.mp4"
+        mp4_fp = state.out_dir / mp4_rel
+        mp4_fp.parent.mkdir(parents=True, exist_ok=True)
+        mp4_fp.write_bytes(b"0000ftypmp42MERGED_FULL")
+        entry = {
+            "filename": "full_3shots.mp4",
+            "rel_path": mp4_rel,
+            "url": f"/files/{mp4_rel}?v=1",
+            "label": clean_title,
+            "clip_count": len(rendered_clips),
+            "duration_sec": 15.0,
+            "size_mb": 1.2,
+            "pro_postprod": True,
+        }
+        state.merged_videos.insert(0, entry)
+        return entry
+
+    state.ensure_comfy_ready = lambda: FakeImgClient()
+    state.ensure_h3_video_ready = lambda **kw: (FakeVidClient(), None)
+    state.direct_single_video_prompt = fake_direct
+    state._merge_cinema_clips_pro = fake_merge_pro
+
+    p1a = base64.b64encode(b"\x89PNG\r\n\x1a\nP1A").decode("ascii")
+    p1b = base64.b64encode(b"\x89PNG\r\n\x1a\nP1B").decode("ascii")
+    p2a = base64.b64encode(b"\x89PNG\r\n\x1a\nP2A").decode("ascii")
+
+    state.run_video_job(
+        prompt="#1 坐在石桌旁看 #2，随后起身走近 #2，最后接过 #2 递来的茶盏",
+        width=640,
+        height=832,
+        duration_sec=5.0,
+        quality_mode="turbo8",
+        seed=100,
+        video_engine="omni_fl2va",
+        use_director_llm=True,
+        shot_mode="auto",
+        character_ref_groups=[
+            {"label": "#1", "refs": [{"type": "b64", "data": p1a}, {"type": "b64", "data": p1b}]},
+            {"label": "#2", "refs": [{"type": "b64", "data": p2a}]},
+        ],
+    )
+
+    # 1 fusion pass for #1 + 3 shot keyframes = 4 Qwen passes, ALL before the 3 H3 video passes (no ping-pong!)
+    assert phase_trace == ["img", "img", "img", "img", "img_free", "vid", "vid", "vid", "vid_free"]
+    assert len(captured_kf_wfs) == 4
+    # Shot 1 keyframe uses 2 character slots; Shot 2 & Shot 3 (same_scene_as_prev=True) also bind prev keyframe as <image3>!
+    assert "images.image_2" in captured_kf_wfs[1]["4"]["inputs"]
+    assert "images.image_3" not in captured_kf_wfs[1]["4"]["inputs"]
+    assert "images.image_3" in captured_kf_wfs[2]["4"]["inputs"]
+    assert "<image3>" in captured_kf_wfs[2]["4"]["inputs"]["prompt"]
+    assert "2 people" in captured_kf_wfs[2]["4"]["inputs"]["prompt"].lower()
+
+    # All 3 individual clips recorded + 1 automatically merged full-length MP4!
+    assert len(state.video_history) == 3
+    assert len(merged_calls) == 1 and merged_calls[0]["count"] == 3
+    assert len(state.merged_videos) == 1 and state.merged_videos[0]["clip_count"] == 3

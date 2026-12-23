@@ -136,8 +136,99 @@ def test_build_llama_server_args_uses_single_slot_and_8k_ctx_on_t4():
 
     l4_cmd = build_llama_server_args("/bin/llama-server", "/m.gguf", 8090, vram_mb=23034)
     assert l4_cmd[l4_cmd.index("-c") + 1] == "16384"
+    assert l4_cmd[l4_cmd.index("-fa") + 1] == "on"
 
 
 def test_should_stop_session_defaults_to_true_for_zero_idle_burn():
     assert should_stop_session(keep_session=False) is True
     assert should_stop_session(keep_session=True) is False
+
+
+def test_comfy_local_client_shutdown_terminates_orphaned_port_listener(tmp_path):
+    import socket
+    import subprocess
+    import sys
+    import time
+    from qwen_colab.remote_worker import ComfyLocalClient
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    orphan_code = (
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(b'{}')\n"
+        f"HTTPServer(('127.0.0.1', {port}), H).serve_forever()\n"
+    )
+    orphan_proc = subprocess.Popen([sys.executable, "-c", orphan_code])
+    try:
+        client = ComfyLocalClient(comfy_dir=str(tmp_path), port=port)
+        assert client.proc is None
+        deadline = time.time() + 5.0
+        while not client.alive() and time.time() < deadline:
+            time.sleep(0.05)
+        assert client.alive() is True
+
+        client.shutdown()
+        orphan_proc.wait(timeout=4.0)
+        assert client.alive() is False
+    finally:
+        if orphan_proc.poll() is None:
+            orphan_proc.kill()
+            orphan_proc.wait(timeout=2.0)
+
+
+def test_remote_keepalive_script_records_heartbeat_and_heals_down_web_app(tmp_path):
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from serve_colab import build_remote_keepalive_script
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    dummy_app = tmp_path / "dummy_web_app.py"
+    pid_log = tmp_path / "spawns.txt"
+    dummy_app.write_text(
+        "import os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        f"open({str(pid_log)!r}, 'a').write(str(os.getpid()) + '\\n')\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(b'{\"ok\":true}')\n"
+        "HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+    hb_file = tmp_path / "keepalive.ts"
+    script = build_remote_keepalive_script(
+        remote_port=port,
+        work_dir=str(tmp_path),
+        heartbeat_file=str(hb_file),
+        spawn_cmd=[sys.executable, str(dummy_app), str(port)],
+    )
+    try:
+        r1 = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        assert "HEALED" in r1.stdout
+        assert hb_file.is_file()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=3) as resp:
+            assert resp.status == 200
+
+        r2 = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        assert "ALIVE_OK" in r2.stdout
+        spawns = [ln.strip() for ln in pid_log.read_text().splitlines() if ln.strip()]
+        assert len(spawns) == 1
+    finally:
+        if pid_log.is_file():
+            import os, signal
+            for ln in pid_log.read_text().splitlines():
+                if ln.strip():
+                    try:
+                        os.kill(int(ln.strip()), signal.SIGKILL)
+                    except OSError:
+                        pass

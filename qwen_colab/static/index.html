@@ -984,6 +984,66 @@
       gap: 3px;
     }
 
+    .char-group-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .char-group-box {
+      background: var(--c-bg-sunken);
+      border: 1px solid var(--c-border-base);
+      border-radius: var(--radius-md);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .char-group-box.dragover {
+      border-color: var(--c-primary);
+      background: var(--c-bg-hover);
+    }
+    .char-group-head {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .char-group-head input.char-group-name {
+      flex: 1;
+      min-width: 96px;
+      height: 28px;
+      padding: 3px 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      background: var(--c-bg-base);
+    }
+    .ref-add-tile {
+      min-height: 102px;
+      border: 1px dashed var(--c-border-strong);
+      border-radius: var(--radius-md);
+      background: var(--c-bg-base);
+      color: var(--c-text-muted);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 6px;
+      cursor: pointer;
+      text-align: center;
+      transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+    }
+    .ref-add-tile:hover {
+      border-color: var(--c-primary);
+      color: var(--c-text-base);
+      background: var(--c-bg-hover);
+    }
+    .ref-add-tile input[type="file"] {
+      display: none;
+    }
+
     .chip-row {
       display: flex;
       flex-wrap: wrap;
@@ -1671,8 +1731,8 @@
       </div>
 
       <div class="segmented" role="tablist" aria-label="视频生成子模式">
-        <button type="button" class="seg-btn active" id="btnVideoSubSingle" onclick="switchVideoSubMode('single')">文本 + 参考图</button>
-        <button type="button" class="seg-btn" id="btnVideoSubArticle" onclick="switchVideoSubMode('article')">长文拍片</button>
+        <button type="button" class="seg-btn active" id="btnVideoSubSingle" onclick="switchVideoSubMode('single')">直接成片（不限长短）</button>
+        <button type="button" class="seg-btn" id="btnVideoSubArticle" onclick="switchVideoSubMode('article')">故事板先审图</button>
         <button type="button" class="seg-btn" id="btnVideoSubBatch" onclick="switchVideoSubMode('batch')">分镜批量</button>
       </div>
 
@@ -1686,21 +1746,17 @@
           <button type="button" class="btn-text btn-sm" onclick="clearVideoLatentContinue()">退出</button>
         </div>
 
-        <!-- Reference Photos Input (active for default omni_fl2va & ref2va) -->
+        <!-- Character-Grouped Multi-Reference Photos Input (active for default omni_fl2va & ref2va) -->
         <div id="videoRef2vaInputWrap" class="field-group">
           <div class="field-head">
-            <label class="field-label">参考图（可选，1 至 8 张锁脸）</label>
-            <div style="display:flex;gap:4px">
-              <button type="button" class="btn-text btn-sm" onclick="openImagePicker('video_ref')">从图库选</button>
+            <label class="field-label">人物参考图（单人支持多张不同角度锁脸）</label>
+            <div style="display:flex;gap:4px;align-items:center">
+              <span class="badge num" id="videoTotalRefsBadge">0/16</span>
+              <button type="button" class="btn-action btn-sm" onclick="addVideoCharGroup()">+ 新增人物</button>
               <button type="button" class="btn-text btn-sm" onclick="clearVideoRefs()">清空</button>
             </div>
           </div>
-          <label class="dropzone" id="singleVideoRefDropzone">
-            <input type="file" id="videoRefFiles" accept="image/*" multiple onchange="addLocalVideoRefs(this)" />
-            <div class="dropzone-title">点击或拖入参考图（不传图则纯文生视频）</div>
-            <div class="dropzone-hint">默认自动锁脸生成高清首帧再驱动有声视频，点击编号可插入提示词</div>
-          </label>
-          <div id="videoRefList" class="ref-grid"></div>
+          <div id="videoCharGroupList" class="char-group-list"></div>
         </div>
 
         <!-- Fixed First / Last Frame Slots (shown when engine = fl2va) -->
@@ -1739,8 +1795,50 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="videoPrompt">动作、镜头与声音描述（支持中文或英文）</label>
-          <textarea id="videoPrompt" rows="5" placeholder="例如：雨夜竹林石阶前，#1 撑油纸伞缓缓回眸轻声开口，微风吹动衣袂，镜头缓慢推近，雨滴敲打竹叶环境音。"></textarea>
+          <div class="field-head">
+            <label class="field-label" for="videoPrompt">剧本与动作描述（不限长短，用 #1 #2 指代人物）</label>
+            <div style="display:flex;gap:4px;align-items:center">
+              <span class="badge num" id="singlePromptCharCount">0 字</span>
+              <label class="btn-link btn-action btn-sm" style="cursor:pointer" title="直接导入 TXT / MD / PDF / EPUB 长文">
+                导入文档
+                <input type="file" id="singleDocFile" accept=".txt,.md,.pdf,.epub" class="hidden" onchange="uploadUnifiedScriptDocument(this)" />
+              </label>
+              <button type="button" class="btn-action btn-sm" id="btnPreviewSingleSplit" onclick="previewSingleVideoDirectorSplit()" title="调用无审查导演 LLM 扩充并拆分为 1 至 N 镜双轨分镜表">导演拆镜预览</button>
+            </div>
+          </div>
+          <div id="singleChapterPickerWrap" class="field-group hidden">
+            <select id="singleChapterPicker" onchange="applyUnifiedChapterPick()"></select>
+          </div>
+          <textarea id="videoPrompt" rows="6" oninput="onSingleVideoPromptInput()" placeholder="不限篇幅：既可输入一句话梗概交由导演扩写为多镜短片，也可直接粘贴长篇剧情或导入文档。多人同框用 #1 #2 指代（例如：雨夜竹林石阶前，#1 撑油纸伞驻足回眸看向 #2，随后缓步走近轻声交谈... 多阶段动作会自动拆为多镜连拍并合成为一条完整有声 MP4）。"></textarea>
+          <div class="field-group" style="margin-top:2px">
+            <label class="field-label" for="videoShotMode">成片拆镜模式</label>
+            <select id="videoShotMode" onchange="onSingleShotModeChange()">
+              <option value="auto" selected>自动拆镜成片（按剧情阶段拆 1 至 N 镜，自动合成完整 MP4）</option>
+              <option value="expand">导演扩写长片（将简短梗概扩写为多幕连贯长视频）</option>
+              <option value="single">单镜定长（强制浓缩为 1 条片段）</option>
+            </select>
+          </div>
+          <label class="option-check" style="align-items:center">
+            <input type="checkbox" id="videoUseDirectorLlm" checked />
+            <span>启用无审查导演 LLM 自动扩充与 t=0 首帧拆分（防首帧多一人，多镜自动无缝拼接）</span>
+          </label>
+          <details class="accordion" id="singleDirectorSplitAccordion">
+            <summary>
+              <span style="display:inline-flex;align-items:center;gap:6px">
+                <span>多镜双轨分镜表（留空自动拆镜，可预览微调）</span>
+                <span class="badge num" id="singleDirectorShotBadge">自动</span>
+              </span>
+              <svg class="ico chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="accordion-body">
+              <div class="field-head">
+                <input type="text" id="singleDirectorTitleInput" placeholder="短片标题（选填，用于合成完整 MP4 命名）" style="flex:1;min-width:120px" oninput="appState.singleDirectorTitle = this.value" />
+                <button type="button" class="btn-action btn-sm" onclick="addSingleDirectorShot()">+ 新增一镜</button>
+                <button type="button" class="btn-text btn-sm" onclick="clearSingleDirectorOverrides()">清空重拆</button>
+              </div>
+              <div id="singleDirectorShotsList" class="field-group" style="gap:8px"></div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -2604,6 +2702,9 @@
       videoFirst: null,
       videoLast: null,
       videoRefs: [],
+      videoCharGroups: [{ id: 1, refs: [] }],
+      nextVideoCharGroupId: 2,
+      activeVideoCharGroupIdx: 0,
       articleRefs: [],
       articleChapters: [],
       articlePlanShots: [],
@@ -3077,7 +3178,7 @@
       if (appState.imagePickerTarget === 'i2i') {
         sendToI2I(chosen.rel_path, chosen.url, descText, fillDesc);
       } else if (appState.imagePickerTarget === 'video_ref') {
-        addServerVideoRef(chosen.rel_path, chosen.url, chosen.label || chosen.rel_path);
+        addServerVideoRef(chosen.rel_path, chosen.url, chosen.label || chosen.rel_path, appState.activeVideoCharGroupIdx);
       } else if (appState.imagePickerTarget === 'article_ref') {
         const cleanLabel = String(chosen.label || '').replace(/^角色\s*·\s*/, '').replace(/\s*#\d+$/, '').trim();
         addServerArticleRef(chosen.rel_path, chosen.url, cleanLabel);
@@ -3148,7 +3249,8 @@
     wireDropzone('bookDropzone', (files) => { if (files[0]) uploadBookFile(files[0]); });
     wireDropzone('i2iDropzone', (files) => addLocalI2IRefFiles(files));
     wireDropzone('articleRefDropzone', (files) => addArticleRefFiles(files));
-    wireDropzone('singleVideoRefDropzone', (files) => addLocalVideoRefFiles(files));
+    renderVideoRefs();
+    renderSingleDirectorShotsEditor();
 
     document.getElementById('bookFileInput')?.addEventListener('change', (e) => {
       if (e.target.files && e.target.files[0]) uploadBookFile(e.target.files[0]);
@@ -4234,11 +4336,12 @@
         }
         const b64 = await blobToBase64(f);
         const stem = (f.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        const isGenericCameraName = /^(?:img|dsc|photo|image|pic|screenshot|wechatimg|mmexport|frame|snap|p\d|\d+|微信图片|截屏|屏幕快照)/i.test(stem);
         appState.articleRefs.push({
           type: 'b64',
           data: b64,
           previewUrl: URL.createObjectURL(f),
-          label: stem.length <= 12 ? stem : '',
+          label: (!isGenericCameraName && stem.length <= 12) ? stem : '',
         });
       }
       renderArticleRefs();
@@ -5057,31 +5160,138 @@
         const qSel = document.getElementById('videoQuality');
         if (qSel && qSel.value === 'turbo4') qSel.value = 'turbo8';
       }
+      renderVideoRefs();
+    }
+
+    function getVideoMaxRefs() {
+      const eng = document.getElementById('singleVideoEngine')?.value || 'omni_fl2va';
+      return eng === 'ref2va' ? 9 : 16;
+    }
+
+    function syncFlatVideoRefs() {
+      const flat = [];
+      for (const g of (appState.videoCharGroups || [])) {
+        for (const r of (g.refs || [])) flat.push(r);
+      }
+      appState.videoRefs = flat;
+      return flat.length;
     }
 
     function renderVideoRefs() {
-      const el = document.getElementById('videoRefList');
+      const total = syncFlatVideoRefs();
+      const maxRefs = getVideoMaxRefs();
+      const badgeEl = document.getElementById('videoTotalRefsBadge');
+      if (badgeEl) badgeEl.textContent = `${total}/${maxRefs}`;
+      const el = document.getElementById('videoCharGroupList');
       if (!el) return;
-      if (!appState.videoRefs.length) {
-        el.innerHTML = '';
-        return;
+      if (!appState.videoCharGroups || !appState.videoCharGroups.length) {
+        appState.videoCharGroups = [{ id: 1, refs: [] }];
+        appState.nextVideoCharGroupId = 2;
       }
-      el.innerHTML = appState.videoRefs.map((ref, idx) => `
-        <div class="ref-card">
-          <img src="${esc(ref.type === 'server' ? thumbUrl(ref.previewUrl) : ref.previewUrl)}" alt="${esc(ref.label || '')}" onclick="openLightbox('${esc(ref.previewUrl)}')" />
-          <div class="ref-card-bar">
-            <button type="button" class="badge badge-active num btn-sm" style="height:20px;padding:0 5px" onclick="insertVideoPictureTag(${idx + 1})" title="点击插入引用">#${idx + 1} 插入</button>
-            <button type="button" class="btn-icon-compact" aria-label="移除" onclick="removeVideoRef(${idx})">${SVG_ICONS.close}</button>
+      el.innerHTML = appState.videoCharGroups.map((g, gIdx) => {
+        const tag = `#${gIdx + 1}`;
+        const countBadge = g.refs.length
+          ? `<span class="badge num">${g.refs.length} 张同人锁脸</span>`
+          : `<span class="badge color-faint">可传多角度</span>`;
+        const insertBtn = `<button type="button" class="badge badge-active num btn-sm" style="height:24px;padding:0 8px" onclick="insertVideoCharTag(${gIdx})" title="点击将 ${tag} 插入提示词">${tag} 插入</button>`;
+        const delGroupBtn = appState.videoCharGroups.length > 1
+          ? `<button type="button" class="btn-icon-compact" aria-label="删除 ${tag} 分组" onclick="removeVideoCharGroup(${gIdx})">${SVG_ICONS.close}</button>`
+          : '';
+
+        let bodyHtml = '';
+        if (!g.refs.length) {
+          bodyHtml = `
+            <label class="dropzone" style="padding:10px 8px">
+              <input type="file" accept="image/*" multiple onchange="addLocalVideoGroupRefs(${gIdx}, this)" />
+              <div class="dropzone-title">点击或拖入 ${tag} 的 1 至多张参考图</div>
+              <div class="dropzone-hint">同一人物可一次上传正面、侧脸、半身等多张照片联合锁脸（不传图则纯文生视频）</div>
+            </label>
+          `;
+        } else {
+          const cardsHtml = g.refs.map((ref, rIdx) => `
+            <div class="ref-card">
+              <img src="${esc(ref.type === 'server' ? thumbUrl(ref.previewUrl) : ref.previewUrl)}" alt="${tag} 角度 ${rIdx + 1}" onclick="openLightbox('${esc(ref.previewUrl)}')" />
+              <div class="ref-card-bar">
+                <span class="badge num">角度 ${rIdx + 1}</span>
+                <button type="button" class="btn-icon-compact" aria-label="移除该参考图" onclick="removeVideoRefFromGroup(${gIdx}, ${rIdx})">${SVG_ICONS.close}</button>
+              </div>
+            </div>
+          `).join('');
+          const addMoreHtml = total < maxRefs
+            ? `
+              <label class="ref-add-tile" title="继续为 ${tag} 追加其他角度或光线参考照">
+                <input type="file" accept="image/*" multiple onchange="addLocalVideoGroupRefs(${gIdx}, this)" />
+                <span style="font-weight:500">+ 追加同人照</span>
+                <span class="text-mini color-faint">多角度更稳</span>
+              </label>
+            `
+            : '';
+          bodyHtml = `<div class="ref-grid">${cardsHtml}${addMoreHtml}</div>`;
+        }
+
+        return `
+          <div class="char-group-box" data-video-char-gidx="${gIdx}">
+            <div class="char-group-head">
+              <span class="badge num" style="font-weight:600;color:var(--c-text-base)">人物 ${tag}</span>
+              ${countBadge}
+              <div style="margin-left:auto;display:flex;align-items:center;gap:5px">
+                ${insertBtn}
+                <button type="button" class="btn-text btn-sm" onclick="openVideoGroupImagePicker(${gIdx})">从图库选</button>
+                ${delGroupBtn}
+              </div>
+            </div>
+            ${bodyHtml}
           </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
+
+      el.querySelectorAll('.char-group-box[data-video-char-gidx]').forEach((box) => {
+        const gIdx = Number(box.getAttribute('data-video-char-gidx') || 0);
+        ['dragenter', 'dragover'].forEach((evt) => {
+          box.addEventListener(evt, (e) => { e.preventDefault(); box.classList.add('dragover'); });
+        });
+        ['dragleave', 'drop'].forEach((evt) => {
+          box.addEventListener(evt, (e) => { e.preventDefault(); box.classList.remove('dragover'); });
+        });
+        box.addEventListener('drop', (e) => {
+          if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+            addLocalVideoRefFiles(e.dataTransfer.files, gIdx);
+          }
+        });
+      });
     }
 
-    function insertVideoPictureTag(n) {
+    function addVideoCharGroup() {
+      const maxRefs = getVideoMaxRefs();
+      if (syncFlatVideoRefs() >= maxRefs) {
+        alert(`当前引擎最多支持 ${maxRefs} 张参考图`);
+        return;
+      }
+      appState.videoCharGroups.push({
+        id: appState.nextVideoCharGroupId++,
+        refs: [],
+      });
+      renderVideoRefs();
+    }
+
+    function removeVideoCharGroup(gIdx) {
+      if (appState.videoCharGroups.length <= 1) {
+        clearVideoRefs();
+        return;
+      }
+      appState.videoCharGroups.splice(gIdx, 1);
+      renderVideoRefs();
+    }
+
+    function openVideoGroupImagePicker(gIdx) {
+      appState.activeVideoCharGroupIdx = gIdx;
+      openImagePicker('video_ref');
+    }
+
+    function insertVideoCharTag(gIdx) {
       const ta = document.getElementById('videoPrompt');
       if (!ta) return;
-      const eng = document.getElementById('singleVideoEngine')?.value || 'omni_fl2va';
-      const tag = eng === 'ref2va' ? `<Picture ${n}>` : `#${n}`;
+      const tag = `#${gIdx + 1}`;
       const start = ta.selectionStart ?? ta.value.length;
       const end = ta.selectionEnd ?? ta.value.length;
       ta.value = ta.value.slice(0, start) + tag + ta.value.slice(end);
@@ -5089,37 +5299,59 @@
       ta.selectionStart = ta.selectionEnd = start + tag.length;
     }
 
-    function addServerVideoRef(relPath, imgUrl, label) {
-      if (appState.videoRefs.length >= 9) {
-        alert('最多支持 9 张参考图');
+    function addServerVideoRef(relPath, imgUrl, label, gIdx = 0) {
+      const maxRefs = getVideoMaxRefs();
+      if (syncFlatVideoRefs() >= maxRefs) {
+        alert(`当前引擎最多支持 ${maxRefs} 张参考图`);
         return;
       }
-      appState.videoRefs.push({ type: 'server', rel_path: relPath, previewUrl: imgUrl, label });
+      if (!appState.videoCharGroups.length) {
+        appState.videoCharGroups = [{ id: 1, refs: [] }];
+      }
+      const targetGroup = appState.videoCharGroups[gIdx] || appState.videoCharGroups[0];
+      targetGroup.refs.push({ type: 'server', rel_path: relPath, previewUrl: imgUrl, label });
       renderVideoRefs();
     }
 
-    async function addLocalVideoRefFiles(fileList) {
+    async function addLocalVideoRefFiles(fileList, gIdx = 0) {
       const files = Array.from(fileList || []).filter(f => f.type.startsWith('image/'));
+      const maxRefs = getVideoMaxRefs();
+      if (!appState.videoCharGroups.length) {
+        appState.videoCharGroups = [{ id: 1, refs: [] }];
+      }
+      const targetGroup = appState.videoCharGroups[gIdx] || appState.videoCharGroups[0];
       for (const f of files) {
-        if (appState.videoRefs.length >= 9) break;
+        if (syncFlatVideoRefs() >= maxRefs) {
+          alert(`当前引擎最多支持 ${maxRefs} 张参考图`);
+          break;
+        }
         const b64 = await blobToBase64(f);
-        appState.videoRefs.push({ type: 'b64', data: b64, previewUrl: URL.createObjectURL(f), label: f.name });
+        targetGroup.refs.push({ type: 'b64', data: b64, previewUrl: URL.createObjectURL(f), label: f.name });
       }
       renderVideoRefs();
     }
 
-    async function addLocalVideoRefs(inputEl) {
-      await addLocalVideoRefFiles(inputEl.files);
+    async function addLocalVideoGroupRefs(gIdx, inputEl) {
+      await addLocalVideoRefFiles(inputEl.files, gIdx);
       inputEl.value = '';
     }
 
-    function removeVideoRef(idx) {
-      appState.videoRefs.splice(idx, 1);
+    async function addLocalVideoRefs(inputEl) {
+      await addLocalVideoRefFiles(inputEl.files, 0);
+      inputEl.value = '';
+    }
+
+    function removeVideoRefFromGroup(gIdx, rIdx) {
+      const g = appState.videoCharGroups[gIdx];
+      if (!g) return;
+      g.refs.splice(rIdx, 1);
       renderVideoRefs();
     }
 
     function clearVideoRefs() {
-      appState.videoRefs = [];
+      appState.videoCharGroups = [{ id: 1, refs: [] }];
+      appState.nextVideoCharGroupId = 2;
+      appState.activeVideoCharGroupIdx = 0;
       renderVideoRefs();
     }
 
@@ -5276,17 +5508,278 @@
       }).join('');
     }
 
+    function updateSinglePromptCharBadge() {
+      const txt = (document.getElementById('videoPrompt')?.value || '').trim();
+      const el = document.getElementById('singlePromptCharCount');
+      if (el) el.textContent = `${txt.length} 字`;
+    }
+
+    function renderSingleDirectorShotsEditor() {
+      const listEl = document.getElementById('singleDirectorShotsList');
+      const badgeEl = document.getElementById('singleDirectorShotBadge');
+      const titleEl = document.getElementById('singleDirectorTitleInput');
+      const shots = appState.singleDirectorShots || [];
+      if (titleEl && titleEl.value !== (appState.singleDirectorTitle || '')) {
+        titleEl.value = appState.singleDirectorTitle || '';
+      }
+      if (badgeEl) {
+        if (shots.length > 0) {
+          const totalDur = shots.reduce((acc, s) => acc + (Number(s.duration_sec) || 5), 0);
+          badgeEl.textContent = `${shots.length} 镜 · ${totalDur.toFixed(1)}s`;
+        } else {
+          badgeEl.textContent = '自动';
+        }
+      }
+      if (!listEl) return;
+      if (!shots.length) {
+        listEl.innerHTML = `<div class="text-mini color-faint">当前未固定手调分镜。直接点击下方「生成有声视频」将自动按剧情扩充拆镜并合成完整 MP4；也可点击上方「导演拆镜预览」在此逐镜审阅微调。</div>`;
+        return;
+      }
+      listEl.innerHTML = shots.map((sh, idx) => `
+        <div class="char-group-box" style="padding:9px">
+          <div class="char-group-head" style="margin-bottom:6px">
+            <span class="badge locked-ref num">镜 ${idx + 1}</span>
+            ${sh.shot_size ? `<span class="badge num">${esc(sh.shot_size)}</span>` : ''}
+            <label class="text-mini color-muted num" style="display:inline-flex;align-items:center;gap:4px">
+              时长
+              <select class="num" style="height:24px;padding:0 6px;width:72px" onchange="updateSingleDirectorShotField(${idx}, 'duration_sec', Number(this.value))">
+                ${[3, 4, 5, 6, 7, 8].map(d => `<option value="${d}" ${Math.round(Number(sh.duration_sec) || 5) === d ? 'selected' : ''}>${d}.0s</option>`).join('')}
+              </select>
+            </label>
+            ${idx > 0 ? `
+              <label class="option-check text-mini" style="align-items:center;margin-left:4px">
+                <input type="checkbox" ${sh.same_scene_as_prev !== false ? 'checked' : ''} onchange="updateSingleDirectorShotField(${idx}, 'same_scene_as_prev', this.checked)" />
+                <span>延续前镜环境</span>
+              </label>
+            ` : ''}
+            <button type="button" class="btn-icon-compact" style="margin-left:auto" aria-label="删除此镜" onclick="removeSingleDirectorShot(${idx})">${SVG_ICONS.close}</button>
+          </div>
+          <div class="field-group" style="gap:5px">
+            <label class="field-label">t=0 首帧静态定格词（单一起始静止姿态）</label>
+            <textarea rows="2" oninput="updateSingleDirectorShotField(${idx}, 'keyframe_prompt', this.value)">${esc(sh.keyframe_prompt || '')}</textarea>
+            <label class="field-label">连续动作与同步声音词（MiniMax-H3 驱动）</label>
+            <textarea rows="2" oninput="updateSingleDirectorShotField(${idx}, 'video_prompt', this.value)">${esc(sh.video_prompt || '')}</textarea>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function updateSingleDirectorShotField(idx, field, val) {
+      if (!appState.singleDirectorShots || !appState.singleDirectorShots[idx]) return;
+      appState.singleDirectorShots[idx][field] = val;
+      appState.singleDirectorDirty = true;
+      if (field === 'duration_sec') renderSingleDirectorShotsEditor();
+    }
+
+    function addSingleDirectorShot() {
+      if (!appState.singleDirectorShots) appState.singleDirectorShots = [];
+      const dur = Number(document.getElementById('videoDuration')?.value) || 5;
+      appState.singleDirectorShots.push({
+        shot_size: 'MS',
+        duration_sec: dur,
+        same_scene_as_prev: appState.singleDirectorShots.length > 0,
+        excerpt: '',
+        blocking: '',
+        keyframe_prompt: '',
+        video_prompt: '',
+      });
+      appState.singleDirectorDirty = true;
+      const acc = document.getElementById('singleDirectorSplitAccordion');
+      if (acc) acc.open = true;
+      renderSingleDirectorShotsEditor();
+    }
+
+    function removeSingleDirectorShot(idx) {
+      if (!appState.singleDirectorShots) return;
+      appState.singleDirectorShots.splice(idx, 1);
+      appState.singleDirectorDirty = appState.singleDirectorShots.length > 0;
+      renderSingleDirectorShotsEditor();
+    }
+
+    function onSingleShotModeChange() {
+      if (!appState.singleDirectorDirty && appState.singleDirectorShots && appState.singleDirectorShots.length) {
+        clearSingleDirectorOverrides();
+      }
+    }
+
+    function onSingleVideoPromptInput() {
+      updateSinglePromptCharBadge();
+      const promptVal = (document.getElementById('videoPrompt')?.value || '').trim();
+      if (appState.directorPreviewSourcePrompt && promptVal !== appState.directorPreviewSourcePrompt) {
+        if (!appState.singleDirectorDirty) {
+          appState.singleDirectorShots = [];
+          appState.singleDirectorTitle = '';
+          appState.directorPreviewSourcePrompt = '';
+          renderSingleDirectorShotsEditor();
+        }
+      }
+    }
+
+    function clearSingleDirectorOverrides() {
+      appState.singleDirectorShots = [];
+      appState.singleDirectorTitle = '';
+      appState.singleDirectorDirty = false;
+      appState.directorPreviewSourcePrompt = '';
+      renderSingleDirectorShotsEditor();
+    }
+
+    async function uploadUnifiedScriptDocument(inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      try {
+        const res = await fetch('/api/article_extract_text', {
+          method: 'POST',
+          headers: { 'X-Filename': encodeURIComponent(file.name) },
+          body: await file.arrayBuffer(),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          alert(data.error || '文档解析失败');
+          return;
+        }
+        if (data.title && !appState.singleDirectorTitle) {
+          appState.singleDirectorTitle = data.title;
+        }
+        appState.unifiedDocChapters = data.chapters || [];
+        const wrap = document.getElementById('singleChapterPickerWrap');
+        const sel = document.getElementById('singleChapterPicker');
+        if (wrap && sel && appState.unifiedDocChapters.length > 1) {
+          const narr = appState.unifiedDocChapters.filter(c => !c.is_frontmatter);
+          const list = narr.length ? narr : appState.unifiedDocChapters;
+          const opts = [
+            { value: 'first:1', label: `首章：${list[0].title} (${list[0].char_count} 字)` },
+          ];
+          if (list.length >= 3) {
+            const c3 = list.slice(0, 3).reduce((a, b) => a + b.char_count, 0);
+            opts.push({ value: 'first:3', label: `前 3 章 (${c3} 字)` });
+          }
+          const cAll = list.reduce((a, b) => a + b.char_count, 0);
+          opts.push({ value: 'all_narrative', label: `全书正文 (${list.length} 章 · ${cAll} 字)` });
+          for (const ch of appState.unifiedDocChapters) {
+            const fmTag = ch.is_frontmatter ? ' [前言]' : '';
+            opts.push({ value: `idx:${ch.index}`, label: `${ch.title}${fmTag} (${ch.char_count} 字)` });
+          }
+          sel.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+          sel.value = 'first:1';
+          wrap.classList.remove('hidden');
+          applyUnifiedChapterPick();
+        } else {
+          if (wrap) wrap.classList.add('hidden');
+          const ta = document.getElementById('videoPrompt');
+          if (ta) ta.value = data.text || '';
+          clearSingleDirectorOverrides();
+          updateSinglePromptCharBadge();
+        }
+      } catch (err) {
+        alert(`文档导入失败：${err.message}`);
+      } finally {
+        inputEl.value = '';
+      }
+    }
+
+    function applyUnifiedChapterPick() {
+      const sel = document.getElementById('singleChapterPicker');
+      const ta = document.getElementById('videoPrompt');
+      if (!sel || !ta || !appState.unifiedDocChapters) return;
+      const val = sel.value || 'first:1';
+      const narr = appState.unifiedDocChapters.filter(c => !c.is_frontmatter);
+      const list = narr.length ? narr : appState.unifiedDocChapters;
+      let picked = [];
+      if (val === 'first:1') picked = list.slice(0, 1);
+      else if (val === 'first:3') picked = list.slice(0, 3);
+      else if (val === 'all_narrative') picked = list;
+      else if (val.startsWith('idx:')) {
+        const target = Number(val.slice(4));
+        picked = appState.unifiedDocChapters.filter(c => Number(c.index) === target);
+      }
+      ta.value = picked.map(c => c.text || '').join('\n\n').trim();
+      clearSingleDirectorOverrides();
+      updateSinglePromptCharBadge();
+    }
+
+    async function previewSingleVideoDirectorSplit() {
+      const prompt = document.getElementById('videoPrompt')?.value.trim() || '';
+      if (!prompt) { alert('请先填写剧本或动作描述，或导入文档'); return; }
+      const btn = document.getElementById('btnPreviewSingleSplit');
+      const origText = btn ? btn.textContent : '导演拆镜预览';
+      if (btn) { btn.disabled = true; btn.textContent = '导演拆镜中...'; }
+      pollServerState();
+      const pollTimer = setInterval(pollServerState, 1500);
+      try {
+        const { width, height } = parseSize(document.getElementById('videoSize').value);
+        const nonEmptyLabels = (appState.videoCharGroups || [])
+          .filter(g => g.refs && g.refs.length > 0)
+          .map((_, idx) => `#${idx + 1}`);
+        const shotMode = document.getElementById('videoShotMode')?.value || 'auto';
+        const res = await fetch('/api/video_direct_prompt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            character_labels: nonEmptyLabels,
+            duration_sec: Number(document.getElementById('videoDuration').value) || 5,
+            width,
+            height,
+            shot_mode: shotMode,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          alert(data.error || '导演拆镜预览失败');
+          return;
+        }
+        appState.singleDirectorTitle = data.title || appState.singleDirectorTitle || '';
+        appState.singleDirectorShots = (data.shots && data.shots.length)
+          ? data.shots.map(s => ({ ...s }))
+          : [{
+              shot_size: data.shot_size || 'MS',
+              duration_sec: Number(document.getElementById('videoDuration').value) || 5,
+              same_scene_as_prev: false,
+              excerpt: '',
+              blocking: data.blocking || '',
+              keyframe_prompt: data.keyframe_prompt || '',
+              video_prompt: data.video_prompt || '',
+            }];
+        appState.singleDirectorDirty = false;
+        appState.directorPreviewSourcePrompt = prompt;
+        renderSingleDirectorShotsEditor();
+        const acc = document.getElementById('singleDirectorSplitAccordion');
+        if (acc) acc.open = true;
+      } catch (err) {
+        alert(`导演扩充请求失败：${err.message}`);
+      } finally {
+        clearInterval(pollTimer);
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+        pollServerState();
+      }
+    }
+
     async function runVideoJob() {
       const prompt = document.getElementById('videoPrompt').value.trim();
-      if (!prompt) { alert('请填写视频动作、镜头与声音描述'); return; }
+      const activeShots = (appState.singleDirectorShots || []).filter(
+        s => (s.keyframe_prompt && s.keyframe_prompt.trim()) || (s.video_prompt && s.video_prompt.trim())
+      );
+      if (!prompt && !activeShots.length) { alert('请填写剧本与动作描述，或导入文档'); return; }
       const { width, height } = parseSize(document.getElementById('videoSize').value);
       let engine = document.getElementById('singleVideoEngine')?.value || 'omni_fl2va';
       const cont = appState.videoContinueChain;
-      if (engine === 'omni_fl2va' && !appState.videoRefs.length && !cont) {
+      syncFlatVideoRefs();
+      const nonEmptyGroups = (appState.videoCharGroups || [])
+        .filter(g => g.refs && g.refs.length > 0)
+        .map((g, idx) => ({
+          label: `#${idx + 1}`,
+          refs: g.refs.map(r => r.type === 'server'
+            ? { type: 'server', rel_path: r.rel_path }
+            : { type: 'b64', data: r.data }),
+        }));
+      if (engine === 'omni_fl2va' && !nonEmptyGroups.length && !cont) {
         engine = 'fl2va';
       }
+      const useDirectorEl = document.getElementById('videoUseDirectorLlm');
+      const shotMode = document.getElementById('videoShotMode')?.value || 'auto';
       const payload = {
-        prompt,
+        prompt: prompt || (activeShots[0]?.video_prompt || ''),
+        title: (document.getElementById('singleDirectorTitleInput')?.value || appState.singleDirectorTitle || '').trim(),
         width,
         height,
         duration_sec: Number(document.getElementById('videoDuration').value) || 5,
@@ -5299,10 +5792,15 @@
         last_frame_b64: (appState.videoLast && appState.videoLast.type === 'b64') ? appState.videoLast.data : '',
         ref_source_rel_paths: appState.videoRefs.filter(r => r.type === 'server').map(r => r.rel_path),
         ref_frames_b64: appState.videoRefs.filter(r => r.type === 'b64').map(r => r.data),
+        character_ref_groups: nonEmptyGroups,
         continue_from_chain_dir: cont ? cont.chain_dir : '',
         continue_from_clip_index: cont ? cont.clip_index : 0,
         extra_lora_url: document.getElementById('videoLoraUrl').value.trim(),
         extra_lora_strength: Number(document.getElementById('videoLoraStrength').value) || 0.8,
+        use_director_llm: useDirectorEl ? Boolean(useDirectorEl.checked) : true,
+        shot_mode: shotMode,
+        shots: activeShots.length ? activeShots : null,
+        auto_merge: true,
       };
       const res = await fetch('/api/video', {
         method: 'POST',
@@ -5368,12 +5866,22 @@
               <div class="scene-meta">
                 ${it.article_title ? `<span class="badge anchor-ref">${esc(it.article_title)} · ${esc(it.shot_id || '')}</span>` : ''}
                 <span class="badge locked-ref">${esc(modeNames[it.mode] || it.mode || 'H3 视频')}</span>
+                ${(it.character_groups || []).map(cg => `<span class="badge num">${esc(cg.label)} · ${Number(cg.count) || 1}张锁脸</span>`).join('')}
                 <span class="badge num">${it.width}×${it.height} · ${it.duration_sec}s (${it.length}f) · ${it.steps}步</span>
                 <span class="badge num">seed ${it.seed} · ${it.elapsed_sec}s</span>
                 ${it.extra_lora ? `<span class="badge anchor-ref num">LoRA: ${esc(it.extra_lora)}</span>` : ''}
               </div>
               ${it.excerpt ? `<blockquote class="scene-quote">${esc(it.excerpt)}</blockquote>` : ''}
               <p class="color-base" style="margin:0;font-size:13px;line-height:1.55">${esc(it.prompt)}</p>
+              ${(it.keyframe_prompt || (it.motion_prompt && it.motion_prompt !== it.prompt)) ? `
+                <details class="text-mini color-muted" style="margin-top:2px">
+                  <summary style="cursor:pointer;user-select:none">查看首帧定格词与动作拆分词</summary>
+                  <div style="display:flex;flex-direction:column;gap:4px;margin-top:5px;line-height:1.5">
+                    ${it.keyframe_prompt ? `<div><span class="badge num">t=0 首帧</span> ${esc(it.keyframe_prompt)}</div>` : ''}
+                    ${it.motion_prompt ? `<div><span class="badge num">动态声效</span> ${esc(it.motion_prompt)}</div>` : ''}
+                  </div>
+                </details>
+              ` : ''}
               ${refsRow}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">

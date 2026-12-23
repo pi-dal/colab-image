@@ -107,14 +107,14 @@ def select_runtime_profile(gpu_name: str, vram_mb: int) -> RuntimeProfile:
             unet_filename=GGUF_Q4_UNET_NAME,
             comfy_flags=["--force-fp16", "--disable-comfy-compiler"],
         )
-    # 40GB+ GPUs (A100/H100) easily keep all ~16.3GB weights resident in VRAM, eliminating per-image staging overhead
-    flags = ["--highvram"] if vram_mb >= 36000 else []
+    # Keep ComfyUI in NORMAL_VRAM (no --highvram) on 24GB-96GB GPUs so comfy-aimdo keeps active
+    # weights 100% in GPU VRAM while cleanly evicting between Qwen-Image-2.1 (26GB) and MiniMax-H3 (55GB)
     return RuntimeProfile(
         gpu_name=gpu_name,
         vram_mb=vram_mb,
         backend="fp8",
         unet_filename=FP8_UNET_NAME,
-        comfy_flags=flags,
+        comfy_flags=[],
     )
 
 

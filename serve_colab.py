@@ -12,8 +12,10 @@ import argparse
 import glob
 import hashlib
 import http.client
+import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -84,6 +86,72 @@ def find_ssh_identity() -> str:
         "No Ed25519/ECDSA SSH key found in ~/.ssh (Colab SSH rejects RSA). "
         "Generate one with: ssh-keygen -t ed25519"
     )
+
+
+def build_remote_keepalive_script(
+    *,
+    remote_port: int = 7860,
+    work_dir: str = "/content",
+    heartbeat_file: str = "/tmp/.colab_keepalive",
+    spawn_cmd: list[str] | None = None,
+) -> str:
+    """Build a lightweight Python snippet executed inside the Colab Jupyter kernel every few minutes.
+
+    1. Exercises real Jupyter kernel execution so Colab's idle-kernel reaper never releases the GPU VM.
+    2. Verifies `qwen_colab.web_app` is still listening on `127.0.0.1:<remote_port>`, automatically
+       respawning it in-place (preserving `/content/studio_out`) if it ever died.
+    """
+    cmd_expr = (
+        json.dumps(list(spawn_cmd))
+        if spawn_cmd is not None
+        else f"[sys.executable, '-u', '-m', 'qwen_colab.web_app', '--host', '127.0.0.1', '--port', {str(int(remote_port))!r}]"
+    )
+    log_path = str(Path(work_dir) / "web_app.log")
+    return (
+        "import os, subprocess, sys, time, urllib.request\n"
+        f"hb = {heartbeat_file!r}\n"
+        "os.makedirs(os.path.dirname(hb) or '.', exist_ok=True)\n"
+        "with open(hb, 'w', encoding='utf-8') as f:\n"
+        "    f.write(f'{time.time():.3f}\\n')\n"
+        f"url = 'http://127.0.0.1:{int(remote_port)}/api/state'\n"
+        "try:\n"
+        "    with urllib.request.urlopen(url, timeout=3) as r:\n"
+        "        if r.status == 200:\n"
+        "            print('ALIVE_OK', int(time.time()))\n"
+        "            sys.exit(0)\n"
+        "except Exception:\n"
+        "    pass\n"
+        f"lf = open({log_path!r}, 'a')\n"
+        f"p = subprocess.Popen({cmd_expr}, cwd={work_dir!r}, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)\n"
+        "lf.close()\n"
+        "for _ in range(20):\n"
+        "    try:\n"
+        "        with urllib.request.urlopen(url, timeout=2) as r:\n"
+        "            if r.status == 200:\n"
+        "                print('ALIVE_HEALED pid=', p.pid)\n"
+        "                sys.exit(0)\n"
+        "    except Exception:\n"
+        "        time.sleep(0.3)\n"
+        "print('ALIVE_HEAL_PENDING pid=', p.pid)\n"
+    )
+
+
+def run_remote_kernel_keepalive(session_name: str, remote_port: int = 7860) -> bool:
+    """Refresh Colab runtime proxy token and execute a Jupyter kernel heartbeat + web_app health check."""
+    run_colab_cli(["status", "-s", session_name], check=False, capture=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        hb_script = Path(tmp) / "keepalive.py"
+        hb_script.write_text(build_remote_keepalive_script(remote_port=remote_port), encoding="utf-8")
+        for attempt in range(3):
+            res = run_colab_cli(["exec", "-s", session_name, "--timeout", "40", "-f", str(hb_script)], check=False, capture=True)
+            out = (res.stdout or "").strip()
+            if "ALIVE_HEALED" in out:
+                print(f"[keepalive] Auto-healed remote web_app on '{session_name}': {out}", flush=True)
+            if res.returncode == 0:
+                return True
+            if attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+    return False
 
 
 def launch_remote_web_server(session_name: str, remote_port: int = 7860) -> None:
@@ -176,6 +244,8 @@ def main() -> None:
             st = run_colab_cli(["status", "-s", session_name], check=True, capture=True)
             endpoint = parse_endpoint_from_status(st.stdout or "")
             gpu = args.gpu
+            STATE_FILE.write_text(f"{session_name}\n{endpoint}\n", encoding="utf-8")
+            PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
         else:
             if not args.reuse_session:
                 gpu, endpoint = provision_session(session_name, args.gpu)
@@ -373,8 +443,14 @@ def main() -> None:
                     if h in self.headers:
                         fwd_headers[h] = self.headers[h]
 
-                if req_path.startswith("/api/download_zip") or req_path.startswith("/api/sync_drive") or req_path.startswith("/api/import_project_zip") or req_path.startswith("/api/merge_videos"):
-                    timeout_s = 120.0
+                if (
+                    req_path.startswith("/api/download_zip")
+                    or req_path.startswith("/api/sync_drive")
+                    or req_path.startswith("/api/import_project_zip")
+                    or req_path.startswith("/api/merge_videos")
+                    or req_path.startswith("/api/video_direct_prompt")
+                ):
+                    timeout_s = 180.0
                 elif req_path.startswith("/files/") and (".mp4" in req_path.lower() or ".webm" in req_path.lower()):
                     timeout_s = 60.0
                 elif method == "POST":
@@ -418,6 +494,34 @@ def main() -> None:
         proxy_thread = threading.Thread(target=proxy_server.serve_forever, daemon=True)
         proxy_thread.start()
 
+        caffeinate_proc: subprocess.Popen[bytes] | None = None
+        if sys.platform == "darwin" and shutil.which("caffeinate"):
+            try:
+                caffeinate_proc = subprocess.Popen(
+                    ["caffeinate", "-i", "-w", str(os.getpid())],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                caffeinate_proc = None
+
+        keepalive_interval_s = 120.0
+        last_keepalive_ts = time.monotonic()
+
+        def _keepalive_worker() -> None:
+            while STATE_FILE.exists():
+                time.sleep(keepalive_interval_s)
+                if not STATE_FILE.exists():
+                    return
+                try:
+                    run_remote_kernel_keepalive(session_name, remote_port=7860)
+                except Exception as exc:
+                    print(f"[keepalive] warning: {exc}", flush=True)
+
+        ka_thread = threading.Thread(target=_keepalive_worker, name="colab-kernel-keepalive", daemon=True)
+        ka_thread.start()
+
         local_url = f"http://127.0.0.1:{args.port}"
         print(f"\n============================================================", flush=True)
         print(f"READY! Colab Uncensored Web Studio is live at: {local_url}", flush=True)
@@ -425,6 +529,7 @@ def main() -> None:
             print(f"Bound on 0.0.0.0:{args.port} (accessible via Tailscale / LAN IP)", flush=True)
         print(f"Serialized local cache proxy -> SSH tunnel 127.0.0.1:{internal_port}", flush=True)
         print(f"Remote GPU: {gpu} | Session: {session_name} ({endpoint})", flush=True)
+        print(f"Keepalive active: Jupyter kernel heartbeat + token refresh every {int(keepalive_interval_s)}s", flush=True)
         print(f"Stop billing anytime with: python3 ./serve_colab.py --stop", flush=True)
         print(f"============================================================\n", flush=True)
 
